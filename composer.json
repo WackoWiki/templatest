@@ -1,0 +1,35 @@
+{
+	"name": "wackowiki/templatest",
+	"description": "Push-style, lazy, topo-ordered incremental template engine for WackoWiki",
+	"type": "library",
+	"license": "BSD-3-Clause",
+	"keywords": ["templating", "wiki", "wackowiki"],
+	"authors": [
+		{
+			"name": "WackoWiki Team",
+			"homepage": "https://wackowiki.org"
+		}
+	],
+	"require": {
+		"php": ">=8.3"
+	},
+	"require-dev": {
+		"phpunit/phpunit": "^11.5"
+	},
+	"autoload": {
+		"psr-4": {
+			"Templatest\\": "src/"
+		}
+	},
+	"autoload-dev": {
+		"psr-4": {
+		"Templatest\\Tests\\": "tests/"
+		}
+	},
+	"scripts": {
+		"test": "phpunit"
+	},
+	"config": {
+		"sort-packages": true
+	}
+}
