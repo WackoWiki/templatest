@@ -32,7 +32,7 @@ on demand.
 ## Installation
 
 ```bash
-composer require templatest/templatest
+composer require wackowiki/templatest
 ```
 
 Or, if vendoring manually:
