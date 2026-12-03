@@ -12,17 +12,16 @@ on demand.
 
 - **Compiled templates** — parsed once, cached to disk, reused across requests
 - **Pattern blocks** — define and recall named sections (`[= name =] ... [=]`)
-- **One-off pattern definitions** — `[= abc def = ... =]` for inline sub-templates
+- **Nested subpatterns** — `[= child _ =] ... =]` inside a parent pattern
 - **Variables** — `[' var ']` with optional filter pipes (`| upper | default "anon"`)
-- **Subpatterns** — `[ ' name ' ]` to embed pattern instances
 - **Pull actions** — `[ '' name: arg1 '' ]` to call user-supplied functions at render time
-- **Filter pipeline** — built-in filters for HTML/JS/CSS/URL escaping, string manipulation, dates, numbers, JSON encoding, and more
+- **Filter pipeline** — built-in filters for escaping, string manipulation, dates, numbers, etc.
 - **Auto-indent** — block tags automatically align with their surrounding context
 - **Pre-block support** — special handling for `<pre>` and `<textarea>` content
-- **Escaper** — context-aware escaping (HTML, HTML attribute, JS, CSS, URL) based on Zend Framework
-- **Pull-style extensibility** — register runtime callbacks (CSRF tokens, i18n, etc.) that the template can invoke
+- **Escaper** — context-aware escaping (HTML, HTML attribute, JS, CSS, URL)
+- **Pull-style extensibility** — register runtime callbacks (CSRF tokens, i18n, etc.)
 - **PHP 8.1+ strict typing** — fully typed, namespaced, framework-independent
-- **No dependencies** — zero Composer runtime dependencies; PHPUnit only for dev
+- **No runtime Composer dependencies** — PHPUnit only for dev
 
 ## Requirements
 
@@ -35,39 +34,31 @@ on demand.
 composer require wackowiki/templatest
 ```
 
-Or, if vendoring manually:
-
-```php
-require __DIR__ . '/vendor/autoload.php';
-```
-
 ## Quick start
 
 ### Template file `hello.tpl`
 
+Patterns nest. A name used as `[= item _ =]` inside another pattern is a **subpattern**.
+Every variable you assign from PHP must appear as `[' name ']` somewhere in that pattern,
+or `set()` reports `variable undeclared`.
+
 ```
-[= hello =]
+[ === main === ]
 <!DOCTYPE html>
 <html>
 <head><title>[ ' title ' ]</title></head>
 <body>
 <h1>Hello, [ ' name ' ]!</h1>
-[ ' items ' ]
+<ul>
+	[= item _ =
+		<li>[ ' text | e ' ]</li>
+	=]
+</ul>
 </body>
 </html>
-
-[= items =]
-<ul>
-[ ' item ' ]
-</ul>
-[=]
-
-[= item =]
-<li>[ ' text ' ]</li>
-[=]
 ```
 
-(Use `[==== name ====]` for visual emphasis — Templatest accepts any number of `=` signs.)
+(Use `[==== name ====]` for visual emphasis — any number of `=` signs is fine.)
 
 ### Rendering
 
@@ -76,12 +67,16 @@ use Templatest\Templatest;
 
 $tpl = Templatest::read('hello.tpl', '/path/to/cache');
 
-$tpl->title         = 'My Page';
-$tpl->name          = 'World';
-$tpl->items_item_text = 'first';   // underscore-split path: items → item → text
-$tpl->items_item_text = 'second';  // second iteration of same pattern
+$tpl->title = 'My Page';
+$tpl->name  = 'World';
 
-echo $tpl;
+// List items: assign the same path repeatedly.
+// The second assignment of a variable that was already set on this pattern
+// auto-commits the previous item and starts a new one (see TemplatestUser::set).
+$tpl->item_text = 'first';
+$tpl->item_text = 'second';
+
+echo $tpl;   // __toString() → commit(root)
 ```
 
 ### Output
@@ -93,81 +88,171 @@ echo $tpl;
 <body>
 <h1>Hello, World!</h1>
 <ul>
-<li>first</li>
-<li>second</li>
+	<li>first</li>
+	<li>second</li>
 </ul>
 </body>
 </html>
+```
+
+## How assignment works (read this)
+
+All of the following is implemented in `TemplatestUser::set()` / `__set()`.
+
+### 1. Underscore paths walk the pattern tree
+
+```php
+$tpl->nav_a_href = $url;
+// equivalent to:
+$tpl->set('nav', 'a', 'href', $url);
+```
+
+Segments are split on `_`. Intermediate names must be **subpatterns**
+(`[= nav =]`, `[= a =]`). The final name must be a **variable** declared in that
+pattern (`[ ' href ' ]`).
+
+If the path does not match the template, you get:
+
+```text
+template set: `nav_a_href' variable undeclared
+```
+
+### 2. Auto-commit builds lists
+
+When you set a variable that was **already set** on the current pattern instance,
+Templatest commits that instance into the parent and re-instantiates the pattern
+for the next list item:
+
+```php
+$tpl->item_text = 'first';   // instantiate item, set text
+$tpl->item_text = 'second';  // text already set → commit first item, new item
+```
+
+For multi-field items, set each field **once** per item, then repeat a field to start
+the next item:
+
+```php
+$tpl->item_href = '/a';
+$tpl->item_text = 'A';
+$tpl->item_href = '/b';   // commits previous item, starts next
+$tpl->item_text = 'B';
+```
+
+### 3. `null` and `false` are skipped
+
+```php
+$tpl->name = null;   // no-op
+$tpl->name = false;  // no-op
+$tpl->name = '';     // OK — empty string is assigned
+```
+
+### 4. `enter()` / `leave()` only change the name prefix
+
+```php
+$tpl->enter('nav_');
+$tpl->heading = 'Nearby';     // → nav_heading
+$tpl->a_href  = '/Doc';       // → nav_a_href
+$tpl->leave();
+```
+
+This is identical to writing the full path. It does **not** open a special
+transaction and does **not** require a `commit` variable unless your template
+declares one (see below).
+
+### 5. Optional `commit | void` alternation (WackoWiki menus / toc)
+
+Some WackoWiki templates declare a dummy variable so PHP can force a new
+list instance without repeating a real field:
+
+```
+[= li _ =
+	<li>[ ' commit | void ' ][ ' toc ' ]
+=]
+```
+
+```php
+$tpl->enter('li_');
+$tpl->commit = true;   // marks this li instance; void discards the value
+// …
+$tpl->leave();
+```
+
+You only need this when using `enter()`/`leave()` around complex nested lists
+(see `action/toc.php`). Simple lists do not need it — repeating a real variable
+is enough (see `action/categories.php`).
+
+### 6. Nested example (categories-style)
+
+Template:
+
+```
+[ === main === ]
+	[= o _ =
+		<ol>
+			[= l _ =
+				<li><a href="[ ' href ' ]">[ ' category | e ' ]</a></li>
+			=]
+		</ol>
+	=]
+```
+
+PHP (`action/categories.php`):
+
+```php
+foreach ($categories as $category_id => $category)
+{
+	$tpl->o_l_category	= $category;
+	$tpl->o_l_href		= $this->href('', $page, ['category_id' => $category_id]);
+}
+```
+
+Or with `enter()`:
+
+```php
+$tpl->enter('o_');
+foreach ($categories as $category_id => $category)
+{
+	$tpl->l_category	= $category;
+	$tpl->l_href		= $this->href('', $page, ['category_id' => $category_id]);
+}
+$tpl->leave();
 ```
 
 ## Template syntax
 
 ### Quote convention
 
-Templatest tags are wrapped in `'` (apostrophe) characters. You can use **one or more**
-quotes on each side — the parser treats them as visual delimiters only. The minimum is one:
+Tags use `'` delimiters (one or more on each side — cosmetic only):
 
 ```
-[' var ']              ← one quote (recommended)
-['' var '']            ← two quotes (works, no functional difference)
-[''' var ''']          ← three quotes (works, but visually noisy)
+[' var ']
+['' var '']
 ```
-
-For nesting clarity, it's common to use **more quotes for outer context** and **fewer for
-inner context**, though this is purely cosmetic:
-
-```
-[ '' pull_function: [' inner_var '] '' ]   ← pull with inner variable
-```
-
-### Equal signs in pattern markers
-
-Pattern blocks use `[= name =]` or `[==== name ====]` — any number of `=` signs works:
-
-```
-[= main =]
-[==== main ====]
-[================ main =================]
-```
-
-All three are equivalent. Use whichever reads best.
 
 ### Pattern definition
 
 ```
 [= pattern_name =]
-... template body ...
+... body ...
 [=]
 ```
 
-The first pattern defined in a file is the **main** pattern and is the one rendered by default.
+The **first** pattern in a file is the main pattern rendered by default.
 
-### Inline (one-off) pattern
+Inside a parent, subpatterns are written as:
 
 ```
-[= anon = ...inline body... =]
+[= child _ =
+	... uses [ ' var ' ] ...
+=]
 ```
 
-Useful for small reusable chunks. The name may be a single punctuation character (anonymous)
-or an identifier.
-
-### Variables
+### Variables and filters
 
 ```
 [' var_name ']
 [' var_name | filter1 | filter2 ']
 ```
-
-Variables are assigned from PHP via `$tpl->var_name = 'value'` or via underscore-split paths.
-
-### Subpatterns
-
-```
-[ ' sub_pattern ' ]
-[ ' my_name sub_pattern ' ]
-```
-
-Embeds a pattern instance. Each invocation instantiates a fresh copy unless static inlining applies.
 
 ### Pull actions
 
@@ -176,63 +261,44 @@ Embeds a pattern instance. Each invocation instantiates a fresh copy unless stat
 [ '' function_name: arg1 arg2 '' ]
 ```
 
-Invokes a user-registered PHP callback. The callback receives:
-
-```php
-function my_pull(bool $is_block, string $loc, ...$args): string
-```
-
-### Filter pipes
-
-```
-[' msg | upper | trim ']
-[' msg | default "anonymous" | escape ']
-```
-
-Filters are evaluated left-to-right. The result of each filter is the input to the next.
-
 ### Setup directives
 
 ```
-.escape html                    # default escape mode for this file
-.escape html pattern_name       # escape mode for a specific pattern
-.patch patname varname value    # pre-populate a variable in a pattern
-.include other_template.tpl     # include another template file
+.escape html
+.escape html pattern_name
+.patch patname varname value
+.include other_template.tpl
 ```
 
 ## Built-in filters
 
 | Filter | Alias | Description |
 |--------|-------|-------------|
-| `escape` | `e` | HTML-escape value (modes: `html`, `js`, `css`, `url`, `html_attr`, `raw`) |
-| `default` |  | Use fallback when value is null/false |
-| `format` |  | `sprintf()` the value |
-| `stringify` |  | Convert any value to a readable string |
-| `date` |  | Format a Unix timestamp |
-| `join` |  | Implode an array with a glue |
-| `lower` |  | `mb_strtolower` |
-| `upper` |  | `mb_strtoupper` |
-| `number` |  | `number_format` with custom decimal/thousands separators |
-| `void` |  | Drop the value (returns null) |
-| `index` |  | Drill into nested arrays via dot-notation path (or `var.path` sugar) |
-| `replace` |  | Sequential `str_replace` pairs |
-| `json_encode` |  | Encode value as JSON, optional flags |
-| `json_decode` |  | Decode JSON string |
-| `sp2nbsp` |  | Convert runs of spaces to non-breaking spaces |
-| `spaceless` |  | Strip whitespace between HTML tags (preserves `<pre>`, `<textarea>`) |
-| `regex` |  | `preg_replace`; strict mode returns null on no match |
-| `trim` |  | `trim` with custom character mask |
-| `url_encode` |  | URL-encode a scalar or encode an array as query string |
-| `striptags` |  | Strip HTML tags with optional allow-list |
-| `nl2br` |  | Convert double newlines to `<p>` blocks |
-| `truncate` |  | Truncate to a length with ellipsis |
-| `split` |  | Explode or `str_split` depending on delimiter |
-| `list` |  | Pick one of N arguments by index |
-| `enclose` |  | Wrap with prefix and postfix strings |
-| `check` |  | Render a checkbox `<input>` value/checked pair |
-| `checkbox` |  | Render `checked` attribute if truthy |
-| `select` |  | Render `selected` attribute if matches |
-| `pre` |  | Mark next output as preformatted (no auto-indent) |
+| `escape` | `e` | Escape (modes: `html`, `js`, `css`, `url`, `html_attr`, `raw`) |
+| `default` |  | Fallback when value is null/false |
+| `format` |  | `sprintf` |
+| `stringify` |  | Readable string for any value |
+| `date` |  | Format Unix timestamp |
+| `join` |  | Implode array |
+| `lower` / `upper` |  | Case change |
+| `number` |  | `number_format` |
+| `void` |  | Discard value (returns null) — used for `commit \| void` |
+| `index` |  | Nested array path |
+| `replace` |  | `str_replace` pairs |
+| `json_encode` / `json_decode` |  | JSON |
+| `sp2nbsp` |  | Spaces → nbsp |
+| `spaceless` |  | Strip whitespace between tags |
+| `regex` |  | `preg_replace` |
+| `trim` |  | Trim |
+| `url_encode` |  | URL-encode |
+| `striptags` |  | Strip tags |
+| `nl2br` |  | Paragraph breaks |
+| `truncate` |  | Truncate with ellipsis |
+| `split` |  | Explode / str_split |
+| `list` |  | Pick argument by index |
+| `enclose` |  | Prefix + postfix |
+| `check` / `checkbox` / `select` |  | Form attribute helpers |
+| `pre` |  | Mark preformatted (no auto-indent) |
 
 ## API reference
 
@@ -240,218 +306,84 @@ Filters are evaluated left-to-right. The result of each filter is the input to t
 
 Compiles (or loads from cache) the template and returns a renderable instance.
 
-- **`$filename`** — path to the template file
-- **`$cache_dir`** — optional directory for cached compiled templates
-
-```php
-$tpl = Templatest::read('page.tpl', __DIR__ . '/cache');
-```
-
 ### `TemplatestUser`
 
-#### Magic `__set`
+#### `__set` / `set()`
 
 ```php
-$tpl->name = 'Alice';              // set top-level variable
-$tpl->user_name = 'Alice';         // underscore-split: 'user' → 'name'
+$tpl->name = 'Alice';
+$tpl->user_name = 'Alice';           // path user → name
+$tpl->set('user', 'name', 'Alice'); // same
+$tpl->set(['name' => 'Alice']);     // array form
 ```
 
-The single-segment form (`$tpl->name = ...`) sets a top-level variable. The underscore form
-walks the pattern tree, so `$tpl->items_item_text` is equivalent to
-`$tpl->set('items', 'item', 'text', value)`.
+Undeclared paths trigger a warning: `template set: \`…' variable undeclared`.
 
-#### Magic `__get`
+#### `__get`
 
 ```php
-$count = (int) $tpl->name;         // number of times 'name' was set
+$count = (int) $tpl->name;   // how many times this path was instantiated
 ```
 
-Returns the set-count for the chroot-prefixed variable name. **Returns `int`, not an object** —
-chained property access (`$tpl->items->item->text`) does NOT work; use the underscore-split
-form for both reading and writing.
+Returns an **int**, not an object. Chained `$tpl->items->item` does not work.
 
-#### Chroot context
+#### `enter()` / `leave()`
 
 ```php
-$tpl->enter('user_');              // push context — variable names get 'user_' prefix
-$tpl->name = 'Alice';              // → 'user_name'
-$tpl->age  = 30;                   // → 'user_age'
-$tpl->leave();                     // pop context
+$tpl->enter('user_');
+$tpl->name = 'Alice';   // user_name
+$tpl->leave();
 ```
 
 #### Pull functions
 
 ```php
 $tpl->pull('csrf', function (bool $is_block, string $loc) {
-    return '<input type="hidden" name="_token" value="' . bin2hex(random_bytes(16)) . '">';
+	return '<input type="hidden" name="_token" value="…">';
 });
 ```
 
-#### Clone by pattern name
+#### Rendering
 
 ```php
-$header = $tpl->header;           // clones the template rooted at pattern 'header'
-$header->title = 'Welcome';
-echo $header;                     // renders only the header pattern
-```
-
-#### Direct invocation
-
-```php
-$tpl('name', 'Alice', 'age', 30);  // equivalent to $tpl->set('name', 'Alice', 'age', 30)
-```
-
-#### `set()`
-
-```php
-$tpl->set('name', 'Alice');                        // underscore-split path
-$tpl->set(['name' => 'Alice', 'age' => 30]);       // array form
-$tpl->set('user', 'name', 'Alice');                // explicit nested path
-```
-
-### `TemplatestEscaper`
-
-Context-aware escaping utilities, exposed via the `escape` filter:
-
-```php
-$escaper = new TemplatestEscaper();
-echo $escaper->escape_html('<b>x</b>');    // &lt;b&gt;x&lt;/b&gt;
-echo $escaper->escape_js("'");             // \x27
-echo $escaper->escape_url('hello world');  // hello%20world
+echo $tpl;   // __toString() → commit(root) → final HTML
 ```
 
 ## Caching
 
-Compiled templates are cached to disk if a `$cache_dir` is provided. The cache is invalidated
-when:
+Compiled templates are cached when `$cache_dir` is set. Invalidate by changing
+source `mtime`, removing the cache file, or clearing the cache directory.
 
-- the source file's `mtime` changes
-- the cache file is missing or unreadable
-- the cache file's `CODE_VERSION` doesn't match the running version
-
-To disable caching for a single file, set its write bit off (`chmod 644`); Templatest will
-re-read from source each time.
-
-To clear the entire cache:
+In WackoWiki:
 
 ```bash
-rm -rf /path/to/cache/*
-```
-
-## Configuration
-
-### Setup directives (in `.tpl` files)
-
-```
-.escape html                  # default escape mode (default: raw)
-.escape html pattern_name     # escape mode for a specific pattern
-.patch main title "Welcome"   # pre-set variable 'title' to "Welcome" in pattern 'main'
-.include header.tpl           # include another template file
-```
-
-### Default escape modes
-
-`TemplatestSetter::ESCAPER` constant controls the default when a pattern has no explicit
-`.escape` directive. Default is `'raw'` (no escaping).
-
-## Testing
-
-```bash
-composer install
-vendor/bin/phpunit
-```
-
-Run with testdox formatting:
-
-```bash
-vendor/bin/phpunit --testdox
-```
-
-Run a single test:
-
-```bash
-vendor/bin/phpunit --filter test_random_token
-```
-
-Generate coverage (requires `pcov` or `xdebug`):
-
-```bash
-composer require --dev pcov/clobber
-vendor/bin/phpunit --coverage-html coverage/
+rm -f _cache/template/*
 ```
 
 ## Architecture
 
 ```
 src/
-├── Templatest.php         # compiler entry point; reads & caches templates
-├── TemplatestUser.php     # public API; per-instance renderable
-├── TemplatestSetter.php   # assigns values into chunks; runs filter pipes
-├── TemplatestFilters.php  # built-in filter registry
-├── TemplatestEscaper.php  # context-aware string escaping (Zend-derived)
-├── Helper.php             # standalone utilities (path, serialize, stringify, etc.)
+├── Templatest.php         # compiler entry; read & cache
+├── TemplatestUser.php     # public API; set/enter/commit/__toString
+├── TemplatestSetter.php   # assign into chunks; filter pipes
+├── TemplatestFilters.php  # built-in filters
+├── TemplatestEscaper.php  # context-aware escaping
+├── Helper.php             # path, serialize, stringify, …
 └── Exception/
-    ├── InvalidArgumentException.php
-    └── RuntimeException.php
-```
-
-### Compilation pipeline
-
-```
-.tpl source
-   │
-   ▼
-parse_file()         ─── reads file, splits into patterns, processes .include / .escape / .patch
-   │
-   ▼
-inline_definitions() ─── extracts inline [= abc def = ... =] blocks
-   │
-   ▼
-compile()            ─── scans each pattern for [' ... '] tags,
-                        builds chunks + var/sub/pull metadata
-   │
-   ▼
-inline_static_subs() ─── inlines subpatterns that have no dynamic content
-   │
-   ▼
-inline_defaults()    ─── applies [' x | default "..." '] defaults
-   │
-   ▼
-cache → TemplatestUser instance
 ```
 
 ### Render pipeline
 
 ```
-$tpl = Templatest::read('page.tpl');
 $tpl->title = 'Hello';
-echo $tpl;    // __toString() → commit(root)
-                  ├── iterate pull actions
-                  ├── recurse into subpatterns
-                  └── implode chunks
+echo $tpl;
+  → __toString()
+  → commit(root)
+       ├── run pull actions
+       ├── recurse committed subpatterns
+       └── implode chunks
 ```
-
-## Standalone helper utilities (`Helper` class)
-
-Methods used internally that may also be useful on their own:
-
-- `Helper::join_path(...$parts): string|false`
-- `Helper::serialize_data($data, $options = 0): string`
-- `Helper::unserialize_data($text): mixed`
-- `Helper::http64_encode($data): string`
-- `Helper::is_empty($val): bool`
-- `Helper::random_token($length = 10, $complexity = 2): string`
-- `Helper::str_rand($min, $max): int`
-- `Helper::qencode($name, $value): string`
-- `Helper::stringify($x, $compact = 0, $full = 1): string|false`
-- `Helper::dbg(...$args): void`
-- `Helper::callee($class_filter): string`
-
-## Credits
-
-- Original WackoWiki templating engine by the WackoWiki team
-- HTML escaper adapted from the BSD-licensed Zend Framework
-- Standalone port and namespace cleanup by the Templatest maintainers
 
 ## License
 
