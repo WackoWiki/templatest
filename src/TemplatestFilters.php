@@ -433,11 +433,11 @@ class TemplatestFilters extends TemplatestEscaper
 				{
 					$raw_tag = $tag;
 				}
-				elseif ($tag === '/pre' || $tag === '/textarea')
+				else if ($tag === '/pre' || $tag === '/textarea')
 				{
 					$raw_tag = false;
 				}
-				elseif (!$raw_tag)
+				else if (!$raw_tag)
 				{
 					if ($tag !== '')
 					{
@@ -483,7 +483,7 @@ class TemplatestFilters extends TemplatestEscaper
 		{
 			trigger_error('regex ' . $re . ' failed at ' . $this->loc, E_USER_WARNING);
 		}
-		elseif ($strict && !$count)
+		else if ($strict && !$count)
 		{
 			$result = null;
 		}

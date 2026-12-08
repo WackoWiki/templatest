@@ -8,6 +8,9 @@ declare(strict_types=1);
  * The style is deliberately human-oriented: tabs for indentation, Allman
  * braces, `snake_case` for functions and variables and `CamelCase` for
  * classes.  It is not a PSR-12 consensus, it is what the code reads best as.
+ *
+ * The keyword `else if` is used instead of `elseif`, the "elseif" rule of
+ * php-cs-fixer is switched off for that reason.
  */
 
 $finder = PhpCsFixer\Finder::create()
@@ -43,7 +46,7 @@ return (new PhpCsFixer\Config())
 		],
 		'concat_space' => ['spacing' => 'one'],
 		'declare_equal_normalize' => true,
-		'elseif' => true,
+		'elseif' => false,
 		'encoding' => true,
 		'full_opening_tag' => true,
 		'function_declaration' => ['closure_fn_spacing' => 'none'],

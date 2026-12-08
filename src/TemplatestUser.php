@@ -363,13 +363,13 @@ class TemplatestUser extends TemplatestSetter
 			{
 				$args = array_merge($name, $args);
 			}
-			elseif (is_string($name))
+			else if (is_string($name))
 			{
 				if (str_contains($name, '_'))
 				{
 					$args = array_merge(explode('_', $name), $args);
 				}
-				elseif ($name !== '')
+				else if ($name !== '')
 				{
 					break;
 				}
@@ -398,7 +398,7 @@ class TemplatestUser extends TemplatestSetter
 
 			unset($child);
 		}
-		elseif (isset($pat['var'][$name]))
+		else if (isset($pat['var'][$name]))
 		{
 			if (isset($args[1]))
 			{

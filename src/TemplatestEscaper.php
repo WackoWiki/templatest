@@ -232,7 +232,7 @@ class TemplatestEscaper
 		{
 			$result = iconv($from, $to, $string);
 		}
-		elseif (function_exists('mb_convert_encoding'))
+		else if (function_exists('mb_convert_encoding'))
 		{
 			$result = mb_convert_encoding($string, $to, $from);
 		}

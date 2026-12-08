@@ -70,7 +70,7 @@ class TemplatestSetter extends TemplatestFilters
 			// precomputed prefix is known for patterns only. so append, for auto-commit
 			$chunks[$place] = ($chunks[$place] ?? '') . $processed;
 		}
-		elseif ($static !== 2 || ($chunks[$place] ?? '') === '')
+		else if ($static !== 2 || ($chunks[$place] ?? '') === '')
 		{
 			// vars & pulls
 			$chunks[$place] = $processed;
@@ -140,7 +140,7 @@ class TemplatestSetter extends TemplatestFilters
 				array_unshift($act, $filter);
 				$filter = 'index';
 			}
-			elseif (!$filter || $filter === 'raw')
+			else if (!$filter || $filter === 'raw')
 			{
 				$filter = 'escape';
 				array_unshift($act, 'raw');
@@ -172,7 +172,7 @@ class TemplatestSetter extends TemplatestFilters
 				$this->report_error('value expected to be string, not ', $text);
 			}
 		}
-		elseif (is_array($text))
+		else if (is_array($text))
 		{
 			$text = Helper::to_text(Helper::stringify($text));
 			$this->report_error('value expected to be string, not ', $text);
@@ -209,11 +209,11 @@ class TemplatestSetter extends TemplatestFilters
 					{
 						$one_line = '';
 					}
-					elseif (!$prefix || !$ws)
+					else if (!$prefix || !$ws)
 					{
 						$one_line = $block . $one_line;
 					}
-					elseif ($ws <= $prefix)
+					else if ($ws <= $prefix)
 					{
 						// protect non-whitespace prefix - this CAN happen for precomputed prefixes
 						$one_line = $block . substr($one_line, $ws);

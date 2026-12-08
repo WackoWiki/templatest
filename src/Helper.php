@@ -60,12 +60,12 @@ class Helper
 			{
 				$arg = (string) $arg;
 			}
-			elseif (is_bool($arg))
+			else if (is_bool($arg))
 			{
 				// false has already been skipped above
 				$arg = '1';
 			}
-			elseif (!is_string($arg))
+			else if (!is_string($arg))
 			{
 				continue;
 			}
@@ -89,7 +89,7 @@ class Helper
 					return false;
 				}
 			}
-			elseif (!($part === '' || $part === '.'))
+			else if (!($part === '' || $part === '.'))
 			{
 				$parts[$to++] = $part;
 			}
@@ -101,7 +101,7 @@ class Helper
 		{
 			$path = '/' . $path;
 		}
-		elseif ($path === '')
+		else if ($path === '')
 		{
 			$path = '.';
 		}
@@ -173,7 +173,7 @@ class Helper
 		{
 			$token_complexity = $n - 1;
 		}
-		elseif ($token_complexity < 0)
+		else if ($token_complexity < 0)
 		{
 			$token_complexity = 0;
 		}

@@ -568,7 +568,7 @@ class Templatest
 							];
 						}
 					}
-					elseif (preg_match(self::SUBPATTERN_CLOSE_RE, $line) && $pending !== null)
+					else if (preg_match(self::SUBPATTERN_CLOSE_RE, $line) && $pending !== null)
 					{
 						// cut off old [= ... =] block, and replace it with lone recall line
 						$cut = array_splice($meta['text'], $pending['i'], $i + 1 - $pending['i'], [[
@@ -723,7 +723,7 @@ class Templatest
 						'args'  => array_values(array_slice($arg, 1)),
 					];
 				}
-				elseif (($n_arg == 1 && isset($patterns[$arg_0]))
+				else if (($n_arg == 1 && isset($patterns[$arg_0]))
 					|| ($n_arg == 2 && isset($patterns[$arg[1]]))
 				) {
 					// pattern call, named or not
@@ -744,7 +744,7 @@ class Templatest
 						'instance' => null,
 					];
 				}
-				elseif ($n_arg == 1 && $arg_0 && ctype_alnum($arg_0) && ctype_alpha($arg_0[0]))
+				else if ($n_arg == 1 && $arg_0 && ctype_alnum($arg_0) && ctype_alpha($arg_0[0]))
 				{
 					// variable
 					if (isset($meta['sub'][$arg_0]))
@@ -904,7 +904,7 @@ class Templatest
 					}
 				}
 				// bithack to find index of first differing char in two strings
-				elseif (($diff = strspn($base ^ $prefix, "\0")) < $result)
+				else if (($diff = strspn($base ^ $prefix, "\0")) < $result)
 				{
 					if (($result = $diff) == 0)
 					{
@@ -937,11 +937,11 @@ class Templatest
 				// comment - everything before it is the tag
 				break;
 			}
-			elseif ($one[0] == '"')
+			else if ($one[0] == '"')
 			{
 				$one = stripcslashes(substr($one, 1, -1));
 			}
-			elseif ($one[0] == "'")
+			else if ($one[0] == "'")
 			{
 				$one = str_replace(['\\\\', '\\\''], ['\\', '\''], substr($one, 1, -1));
 			}
