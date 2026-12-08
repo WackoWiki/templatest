@@ -4,53 +4,106 @@ declare(strict_types=1);
 
 namespace Templatest;
 
-use Templatest\Helper;
-
-/*
-	- bytes -- 1.2MB
-*/
-
-
+/**
+ * Built-in filters of the template engine.
+ *
+ * Every filter lives in a method named `filter_<name>`.  A method named
+ * `filter_<name>_also_<alias>` is registered under both names, e.g.
+ * `filter_escape_also_e` provides the `escape` and the `e` filter.
+ */
 class TemplatestFilters extends TemplatestEscaper
 {
-	protected array $filters;
+	/**
+	 * Filters registered by the user.
+	 *
+	 * @var array<string, callable>
+	 */
+	protected array $filters = [];
+
+	/**
+	 * Filters shipped with the engine.
+	 *
+	 * @var array<string, callable>
+	 */
+	protected array $builtin_filters = [];
+
+	/**
+	 * Location of the template tag which is currently processed.
+	 */
+	protected ?string $loc = null;
+
+	/**
+	 * Whether the value which is currently processed must not be indented.
+	 */
+	protected bool $pre = false;
 
 	public function __construct()
 	{
-		$this->filters = [];
+		$this->register_builtin_filters();
+	}
 
-		foreach (get_class_methods(self::class) as $meth)
+	/**
+	 * Discover all `filter_*` methods and register them.
+	 */
+	private function register_builtin_filters(): void
+	{
+		foreach (get_class_methods(self::class) as $method)
 		{
-			if (preg_match('/^filter_(\w+?)(_also_(\w+?))?$/', $meth, $match))
+			if (!preg_match('/^filter_(.+)$/', $method, $match))
 			{
-				$this->filters[$match[1]] = [$this, $meth];
+				continue;
+			}
 
-				if (isset($match[3]))
-				{
-					$this->filters[$match[3]] = [$this, $meth];
-				}
+			$name = $match[1];
+
+			if (preg_match('/^(.+)_also_([^_]+)$/', $name, $alias))
+			{
+				$this->builtin_filters[$alias[1]] = $this->$method(...);
+				$this->builtin_filters[$alias[2]] = $this->$method(...);
+			}
+			else
+			{
+				$this->builtin_filters[$name] = $this->$method(...);
 			}
 		}
 	}
 
-	// add user filter function
-	public function filter($id, $func)
+	/**
+	 * Add a user filter function.
+	 */
+	public function filter(string $id, callable $func): void
 	{
 		$this->filters[$id] = $func;
 	}
 
+	/**
+	 * Return the filters which have been registered by the user.
+	 *
+	 * Built-in filters are not included, they are available in every instance.
+	 *
+	 * @return array<string, callable>
+	 */
 	public function get_filters(): array
 	{
-
-		$list = array_filter($this->filters, function ($func)
-		{
-			return !(is_array($func) && $func[0] === $this);
-		});
-
-		return $list;
+		return $this->filters;
 	}
 
-	public function set_filters($list)
+	/**
+	 * Return the filters which have been registered by the user.
+	 *
+	 * @return array<string, callable>
+	 */
+	public function get_user_filters(): array
+	{
+		return $this->filters;
+	}
+
+	/**
+	 * Register a list of user filters.
+	 *
+	 * @param array<string, callable> $list
+	 */
+	public function set_filters(array $list): void
 	{
 		foreach ($list as $id => $func)
 		{
@@ -58,22 +111,36 @@ class TemplatestFilters extends TemplatestEscaper
 		}
 	}
 
-	public function call_filter($name, $value, $args)
+	/**
+	 * Apply a filter to a value.
+	 *
+	 * A `null` value is passed through unchanged so that a `default` filter
+	 * further down the pipe is still able to substitute it.
+	 *
+	 * @param string      $name  name of the filter
+	 * @param mixed       $value value to filter
+	 * @param list<mixed> $args  additional arguments of the filter
+	 */
+	public function call_filter(string $name, mixed $value, array $args = []): mixed
 	{
-		if (isset($this->filters[$name]) && is_callable($this->filters[$name]))
-		{
-			array_unshift($args, $value);
-			$value = call_user_func_array($this->filters[$name], $args);
-		}
-		else
+		$func = $this->filters[$name] ?? $this->builtin_filters[$name] ?? null;
+
+		if ($func === null)
 		{
 			trigger_error('unknown filter ' . $name . ' at ' . $this->loc, E_USER_WARNING);
+
+			return $value;
 		}
 
-		return $value;
+		array_unshift($args, $value);
+
+		return call_user_func_array($func, $args);
 	}
 
-	public function filter_escape_also_e($value, $mode = 'html')
+	/**
+	 * Escape a value for the given context.
+	 */
+	public function filter_escape_also_e(mixed $value, string $mode = 'html'): mixed
 	{
 		switch ($mode)
 		{
@@ -81,25 +148,20 @@ class TemplatestFilters extends TemplatestEscaper
 				break;
 
 			case 'html':
-				$value = $this->escape_html($value);
-				break;
+				return $this->escape_html($value);
 
 			case 'js':
-				$value = $this->escape_js($value);
-				break;
+				return $this->escape_js($value);
 
 			case 'css':
-				$value = $this->escape_css($value);
-				break;
+				return $this->escape_css($value);
 
 			case 'url':
-				$value = $this->escape_url($value);
-				break;
+				return $this->escape_url($value);
 
 			case 'html_attr':
 			case 'attr':
-				$value = $this->escape_html_attr($value);
-				break;
+				return $this->escape_html_attr($value);
 
 			default:
 				trigger_error('invalid escape mode ' . $mode . ' at ' . $this->loc, E_USER_WARNING);
@@ -108,54 +170,89 @@ class TemplatestFilters extends TemplatestEscaper
 		return $value;
 	}
 
-	public function filter_default($value, $default)
+	/**
+	 * Substitute the value when it is empty.
+	 */
+	public function filter_default(mixed $value, mixed $default): mixed
 	{
-		($value === null || $value === false) && $value = $default;
-		return $value;
+		return ($value === null || $value === false) ? $default : $value;
 	}
 
-	public function filter_format($value, $fmt): string
+	/**
+	 * Format a value with sprintf().
+	 */
+	public function filter_format(mixed $value, string $fmt): string
 	{
-		return sprintf($fmt, $value);
+		return sprintf($fmt, Helper::to_text($value));
 	}
 
-	public function filter_stringify($value)
+	/**
+	 * Turn any value into a readable string.
+	 */
+	public function filter_stringify(mixed $value): string
 	{
-		return Helper::stringify($value);
+		return (string) Helper::stringify($value);
 	}
 
-	public function filter_date($value, $fmt): string
+	/**
+	 * Format a unix timestamp.
+	 */
+	public function filter_date(mixed $value, string $fmt): string
 	{
-		return date($fmt, $value);
+		return date($fmt, Helper::to_int($value));
 	}
 
-	public function filter_join($value, $glue = ''): string
+	/**
+	 * Implode an array.
+	 */
+	public function filter_join(mixed $value, string $glue = ''): string
 	{
-		return implode($glue, $value);
+		$list = [];
+
+		foreach ((array) $value as $one)
+		{
+			$list[] = Helper::to_text($one);
+		}
+
+		return implode($glue, $list);
 	}
 
-	public function filter_lower($value): string
+	/**
+	 * Lowercase a value.
+	 */
+	public function filter_lower(mixed $value): string
 	{
-		return mb_strtolower($value);
+		return mb_strtolower(Helper::to_text($value));
 	}
 
-	public function filter_upper($value): string
+	/**
+	 * Uppercase a value.
+	 */
+	public function filter_upper(mixed $value): string
 	{
-		return mb_strtoupper($value);
+		return mb_strtoupper(Helper::to_text($value));
 	}
 
-	// TODO: localize formatting
-	public function filter_number($value, $decimals = 0, $dec_point = ',', $thousands_sep = '.'): string
+	/**
+	 * Format a number.
+	 */
+	public function filter_number(mixed $value, int $decimals = 0, string $dec_point = ',', string $thousands_sep = '.'): string
 	{
-		return number_format($value, (int) $decimals, $dec_point, $thousands_sep);
+		return number_format(Helper::to_float($value), $decimals, $dec_point, $thousands_sep);
 	}
 
-	public function filter_void($value)
+	/**
+	 * Discard a value.
+	 */
+	public function filter_void(mixed $value): null
 	{
 		return null;
 	}
 
-	public function filter_index($value, $path)
+	/**
+	 * Read a nested value by its dotted path.
+	 */
+	public function filter_index(mixed $value, string $path): mixed
 	{
 		if (str_starts_with($path, '.'))
 		{
@@ -164,55 +261,102 @@ class TemplatestFilters extends TemplatestEscaper
 
 		foreach (explode('.', $path) as $idx)
 		{
-			if (isset($value[$idx]))
+			if (is_array($value))
 			{
+				if (!isset($value[$idx]))
+				{
+					return null;
+				}
+
 				$value = $value[$idx];
+
+				continue;
 			}
-			else
+
+			if ($value instanceof \ArrayAccess)
 			{
-				return null;
+				if (!isset($value[$idx]))
+				{
+					return null;
+				}
+
+				$value = $value[$idx];
+
+				continue;
 			}
+
+			if (is_object($value))
+			{
+				throw new \Error('Cannot use object of type ' . $value::class . ' as array');
+			}
+
+			if (is_string($value))
+			{
+				if (preg_match('/^-?\d+$/', $idx) !== 1)
+				{
+					return null;
+				}
+
+				$offset = (int) $idx;
+
+				if (!isset($value[$offset]))
+				{
+					return null;
+				}
+
+				$value = $value[$offset];
+
+				continue;
+			}
+
+			return null;
 		}
 
 		return $value;
 	}
 
-	public function filter_replace()
+	/**
+	 * Replace pairs of search and replace strings.
+	 */
+	public function filter_replace(mixed $value, mixed ...$pairs): mixed
 	{
-		$args	= func_get_args();
-		$value	= array_shift($args);
-		$search	= $replace = [];
+		$search  = [];
+		$replace = [];
 
-		foreach ($args as $i => $str)
+		foreach (array_values($pairs) as $i => $str)
 		{
-			if ($i & 1)
+			if ($i % 2)
 			{
-				$replace[] = $str;
+				$replace[] = Helper::to_text($str);
 			}
 			else
 			{
-				$search[] = $str;
+				$search[] = Helper::to_text($str);
 			}
 		}
 
-		return str_replace($search, $replace, $value);
+		return str_replace($search, $replace, Helper::to_text($value));
 	}
 
-	public function filter_json_encode()
+	/**
+	 * Encode a value as JSON.
+	 */
+	public function filter_json_encode(mixed $value, string ...$options): string|false
 	{
-		$args		= func_get_args();
-		$value		= array_shift($args);
-		$options	= 0;
+		$flags = 0;
 
-		foreach ($args as $option)
+		foreach ($options as $option)
 		{
 			$option = strtoupper($option);
 
-			strncmp($option, 'JSON_', 5) && $option = 'JSON_' . $option;
+			if (!str_starts_with($option, 'JSON_'))
+			{
+				$option = 'JSON_' . $option;
+			}
 
 			if (defined($option))
 			{
-				$options |= constant($option);
+				$flags |= Helper::to_int(constant($option));
 			}
 			else
 			{
@@ -220,33 +364,37 @@ class TemplatestFilters extends TemplatestEscaper
 			}
 		}
 
-		return json_encode($value, $options);
+		return json_encode($value, $flags);
 	}
 
-	public function filter_json_decode($value)
+	/**
+	 * Decode a JSON string.
+	 */
+	public function filter_json_decode(mixed $value): mixed
 	{
-		return json_decode($value, true);
+		return json_decode(Helper::to_text($value), true);
 	}
 
-	public function filter_sp2nbsp($value)
+	/**
+	 * Replace spaces with non breaking spaces.
+	 */
+	public function filter_sp2nbsp(mixed $value): string
 	{
-		return preg_replace_callback('# ( +)|^ #',
-			function ($x)
-			{
-				$n = strlen($x[1]);
+		return (string) preg_replace_callback(
+			'# ( +)|^ #',
+			function (array $match): string {
+				$n = strlen($match[1] ?? '');
+
 				return str_repeat('&nbsp; ', $n >> 1) . str_repeat('&nbsp;', $n & 1);
-			}, $value);
+			},
+			Helper::to_text($value)
+		);
 	}
 
-	/*function filter_spaceless($value)
-	{
-		return preg_replace_callback('/>\s+</', function ($m)
-			{
-				return strpos($m[0], "\n")? '><' : '> <';
-			}, $value);
-	}*/
-
-	public function filter_spaceless($value): string
+	/**
+	 * Remove superfluous whitespace between HTML tags.
+	 */
+	public function filter_spaceless(mixed $value): string
 	{
 		// Use a variable so PHP doesn't choke on the @xsi delimiter
 		$pattern = '@' .
@@ -257,22 +405,22 @@ class TemplatestFilters extends TemplatestEscaper
 			'(?<text>((<[^!\/\w.:-])?[^<]*)+)|' .
 			'@xsi';
 
-		if (preg_match_all($pattern, $value, $matches, PREG_SET_ORDER) === false)
+		if (preg_match_all($pattern, Helper::to_text($value), $matches, PREG_SET_ORDER) === false)
 		{
-			return $value;
+			return Helper::to_text($value);
 		}
 
 		$raw_tag = false;
-		$html = '';
+		$html    = '';
 
 		foreach ($matches as $token)
 		{
-			$tag = (isset($token['tag'])) ? strtolower($token['tag']) : null;
+			$tag = isset($token['tag']) ? strtolower($token['tag']) : null;
 
-			$content	= $token[0];
-			$strip		= false;
+			$content = $token[0];
+			$strip   = false;
 
-			if (is_null($tag))
+			if ($tag === null)
 			{
 				if (!empty($token['style']))
 				{
@@ -285,15 +433,15 @@ class TemplatestFilters extends TemplatestEscaper
 				{
 					$raw_tag = $tag;
 				}
-				else if ($tag === '/pre' || $tag === '/textarea')
+				elseif ($tag === '/pre' || $tag === '/textarea')
 				{
 					$raw_tag = false;
 				}
-				else if (!$raw_tag)
+				elseif (!$raw_tag)
 				{
 					if ($tag !== '')
 					{
-						$content = preg_replace('#\s+(/?>)#', '$1', $content);
+						$content = (string) preg_replace('#\s+(/?>)#', '$1', $content);
 					}
 					else
 					{
@@ -323,117 +471,177 @@ class TemplatestFilters extends TemplatestEscaper
 		return $html;
 	}
 
-	public function filter_regex($value, $re, $to, $limit = -1, $strict = false)
+	/**
+	 * Replace regular expression matches.
+	 */
+	public function filter_regex(mixed $value, string $re, string $to, int $limit = -1, bool $strict = false): ?string
 	{
-		$value = preg_replace($re, $to, $value, (int) $limit, $count);
+		$count  = 0;
+		$result = @preg_replace($re, $to, Helper::to_text($value), $limit, $count);
 
-		if ($value === null)
+		if ($result === null)
 		{
 			trigger_error('regex ' . $re . ' failed at ' . $this->loc, E_USER_WARNING);
 		}
-		else if ($strict && !$count)
+		elseif ($strict && !$count)
 		{
-			$value = null;
+			$result = null;
 		}
 
-		return $value;
+		return $result;
 	}
 
-	public function filter_trim($value, $character_mask = " \t\n\r\0\x0B"): string
+	/**
+	 * Trim whitespace off a value.
+	 */
+	public function filter_trim(mixed $value, string $character_mask = " \t\n\r\0\x0B"): string
 	{
-		return trim($value, $character_mask);
+		return trim(Helper::to_text($value), $character_mask);
 	}
 
-	public function filter_url_encode($value)
+	/**
+	 * URL encode a scalar or a list of key/value pairs.
+	 */
+	public function filter_url_encode(mixed $value): string
 	{
 		if (!is_array($value))
 		{
-			return rawurlencode((string) $value);
+			return rawurlencode(Helper::to_text($value));
 		}
 
 		$list = [];
 
 		foreach ($value as $id => $val)
 		{
-			$list[] = Helper::qencode($id, $val);
+			$list[] = Helper::qencode(Helper::to_text($id), Helper::to_text($val));
 		}
 
 		return implode('&', $list);
 	}
 
-	public function filter_striptags($value, $allowable_tags = ''): string
+	/**
+	 * Remove HTML tags.
+	 */
+	public function filter_striptags(mixed $value, string $allowable_tags = ''): string
 	{
-		return strip_tags($value, $allowable_tags);
+		return strip_tags(Helper::to_text($value), $allowable_tags);
 	}
 
-	public function filter_nl2br($value): string
+	/**
+	 * Turn line breaks into paragraphs.
+	 */
+	public function filter_nl2br(mixed $value): string
 	{
-		$list = preg_split('/(?:\r\n|\r|\n){2,}/', $value, -1, PREG_SPLIT_NO_EMPTY);
+		$list = preg_split('/(?:\r\n|\r|\n){2,}/', Helper::to_text($value), -1, PREG_SPLIT_NO_EMPTY) ?: [];
 
-		foreach ($list as &$p)
+		foreach ($list as &$paragraph)
 		{
-			$p = '<p>' . str_replace("\n", "<br>\n", $p) . '</p>';
+			$paragraph = '<p>' . str_replace("\n", "<br>\n", $paragraph) . '</p>';
 		}
+		unset($paragraph);
 
 		return implode("\n\n", $list);
 	}
 
-	public function filter_truncate($value, $limit, $ellipsis = '...')
+	/**
+	 * Shorten a value to the given number of characters.
+	 */
+	public function filter_truncate(mixed $value, int $limit, string $ellipsis = '...'): string
 	{
-		if (mb_strlen($value) > $limit)
+		$text = Helper::to_text($value);
+
+		if (mb_strlen($text) > $limit)
 		{
-			$split	= explode(' ', mb_substr($value, 0, (int) $limit));
-			$split1	= array_slice($split, 0, -1);
-			$value	= implode(' ', $split1 ?: $split) . $ellipsis;
+			$split  = explode(' ', mb_substr($text, 0, $limit));
+			$split1 = array_slice($split, 0, -1);
+			$text   = implode(' ', $split1 ?: $split) . $ellipsis;
 		}
 
-		return $value;
+		return $text;
 	}
 
-	public function filter_split($value, $delimiter, $limit = PHP_INT_MAX): array
+	/**
+	 * Split a value into a list.
+	 *
+	 * @return list<string>
+	 */
+	public function filter_split(mixed $value, mixed $delimiter, int $limit = PHP_INT_MAX): array
 	{
-		return Helper::is_empty($delimiter)? str_split($value, $limit) : explode($delimiter, $value, $limit);
+		$text = Helper::to_text($value);
+
+		if (Helper::is_empty($delimiter))
+		{
+			return str_split($text, max(1, $limit));
+		}
+
+		$separator = Helper::to_text($delimiter);
+
+		if ($separator === '')
+		{
+			return str_split($text, max(1, $limit));
+		}
+
+		return explode($separator, $text, $limit);
 	}
 
-	public function filter_list()
+	/**
+	 * Pick an item out of a list by its index.
+	 */
+	public function filter_list(mixed $value, mixed ...$items): mixed
 	{
-		$args	= func_get_args();
-		$value	= (int)array_shift($args);
+		$index = Helper::to_int($value);
 
-		return ($value >= 0 && $value < count($args))? $args[$value] : array_pop($args);
+		return ($index >= 0 && $index < count($items)) ? $items[$index] : array_pop($items);
 	}
 
-	public function filter_dbg($value)
+	/**
+	 * Write a value to the debug log and return it unchanged.
+	 */
+	public function filter_dbg(mixed $value): mixed
 	{
 		// suppress ALL errors. templatest is meant to be used standalone, and this is LONE dependency on wacko
 		@Helper::dbg($this->loc, $value);
+
 		return $value;
 	}
 
-	public function filter_enclose($value, $pref = '', $post = ''): string
+	/**
+	 * Surround a value with a prefix and a postfix.
+	 */
+	public function filter_enclose(mixed $value, string $pref = '', string $post = ''): string
 	{
-		return $pref . $value . $post;
+		return $pref . Helper::to_text($value) . $post;
 	}
 
-	public function filter_check($value, $on): string
+	/**
+	 * Render the value attribute of a checkbox.
+	 */
+	public function filter_check(mixed $value, mixed $on): string
 	{
-		return ' value="' . (int) $on . '" ' . (((int) $value == (int) $on)? 'checked ' : '');
+		return ' value="' . Helper::to_int($on) . '" ' . ((Helper::to_int($value) == Helper::to_int($on)) ? 'checked ' : '');
 	}
 
-	public function filter_checkbox($value): string
+	/**
+	 * Render the checked attribute of a checkbox.
+	 */
+	public function filter_checkbox(mixed $value): string
 	{
-		return (((int) $value)? ' checked ' : '');
+		return (Helper::to_int($value)) ? ' checked ' : '';
 	}
 
-	public function filter_select($value, $on): string
+	/**
+	 * Render the selected attribute of an option.
+	 */
+	public function filter_select(mixed $value, mixed $on): string
 	{
-		return (($value == $on)? ' selected ' : '');
+		return ($value == $on) ? ' selected ' : '';
 	}
 
-	// FIXME: workaround for pre and textarea
-	public function filter_pre($value)
+	/**
+	 * Suppress line break stripping and auto-indent.
+	 */
+	public function filter_pre(mixed $value): mixed
 	{
-		// suppress line break stripping and auto-indent
 		$this->pre = true;
 
 		return $value;

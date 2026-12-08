@@ -71,9 +71,9 @@ final class TemplatestEscaperTest extends TestCase
 	public function test_escape_html_attr_uses_named_entities(): void
 	{
 		$this->assertStringContainsString('&quot;', $this->escaper->escape_html_attr('"'));
-		$this->assertStringContainsString('&amp;',  $this->escaper->escape_html_attr('&'));
-		$this->assertStringContainsString('&lt;',   $this->escaper->escape_html_attr('<'));
-		$this->assertStringContainsString('&gt;',   $this->escaper->escape_html_attr('>'));
+		$this->assertStringContainsString('&amp;', $this->escaper->escape_html_attr('&'));
+		$this->assertStringContainsString('&lt;', $this->escaper->escape_html_attr('<'));
+		$this->assertStringContainsString('&gt;', $this->escaper->escape_html_attr('>'));
 	}
 
 	public function test_escape_js_passes_through_digits(): void
@@ -114,7 +114,7 @@ final class TemplatestEscaperTest extends TestCase
 	public function test_escape_url_uses_raw_url_encode(): void
 	{
 		$this->assertSame('hello%20world', $this->escaper->escape_url('hello world'));
-		$this->assertSame('a%2Fb',        $this->escaper->escape_url('a/b'));
+		$this->assertSame('a%2Fb', $this->escaper->escape_url('a/b'));
 	}
 
 	public function test_escape_css_passes_through_digits(): void
@@ -138,7 +138,6 @@ final class TemplatestEscaperTest extends TestCase
 	{
 		$reflection = new \ReflectionClass($this->escaper);
 		$method = $reflection->getMethod('is_utf8');
-		$method->setAccessible(true);
 
 		$this->assertTrue($method->invoke($this->escaper, ''));
 		$this->assertTrue($method->invoke($this->escaper, 'hello'));
@@ -148,7 +147,6 @@ final class TemplatestEscaperTest extends TestCase
 	{
 		$reflection = new \ReflectionClass($this->escaper);
 		$method = $reflection->getMethod('is_utf8');
-		$method->setAccessible(true);
 
 		$this->assertFalse($method->invoke($this->escaper, "\xC3\x28"));
 	}
@@ -157,7 +155,6 @@ final class TemplatestEscaperTest extends TestCase
 	{
 		$reflection = new \ReflectionClass($this->escaper);
 		$method = $reflection->getMethod('convert_encoding');
-		$method->setAccessible(true);
 
 		$result = $method->invoke($this->escaper, 'hi', 'UTF-8', 'UTF-8');
 		$this->assertSame('hi', $result);

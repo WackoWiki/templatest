@@ -43,6 +43,7 @@ final class HelperTest extends TestCase
 	public function test_join_path_no_trailing_slash(): void
 	{
 		$result = Helper::join_path('/a', 'b/');
+		$this->assertIsString($result);
 		$this->assertStringEndsNotWith('/', $result);
 	}
 
@@ -76,7 +77,6 @@ final class HelperTest extends TestCase
 	{
 		$data = ['a' => 1, 'b' => 'two', 'c' => [1, 2, 3]];
 		$text = Helper::serialize_data($data);
-		$this->assertIsString($text);
 
 		$restored = Helper::unserialize_data($text);
 		$this->assertSame($data, $restored);
@@ -85,8 +85,8 @@ final class HelperTest extends TestCase
 	public function test_serialize_and_unserialize_roundtrip_with_scalars(): void
 	{
 		$this->assertSame('hello', Helper::unserialize_data(Helper::serialize_data('hello')));
-		$this->assertSame(42,     Helper::unserialize_data(Helper::serialize_data(42)));
-		$this->assertSame(3.14,   Helper::unserialize_data(Helper::serialize_data(3.14)));
+		$this->assertSame(42, Helper::unserialize_data(Helper::serialize_data(42)));
+		$this->assertSame(3.14, Helper::unserialize_data(Helper::serialize_data(3.14)));
 		$this->assertTrue(        Helper::unserialize_data(Helper::serialize_data(true)));
 		$this->assertNull(        Helper::unserialize_data(Helper::serialize_data(null)));
 	}
@@ -95,7 +95,6 @@ final class HelperTest extends TestCase
 	{
 		$invalid_utf8 = "\xB1\x31";
 		$text = Helper::serialize_data($invalid_utf8);
-		$this->assertIsString($text);
 		$this->assertSame($invalid_utf8, Helper::unserialize_data($text));
 	}
 
@@ -108,6 +107,7 @@ final class HelperTest extends TestCase
 	public function test_unserialize_data_detects_json_format(): void
 	{
 		$json = json_encode(['k' => 'v']);
+		$this->assertIsString($json);
 		$this->assertSame(['k' => 'v'], Helper::unserialize_data($json));
 	}
 
@@ -251,7 +251,7 @@ final class HelperTest extends TestCase
 
 	public function test_qencode_preserves_allowed_rfc3986_characters(): void
 	{
-		$allowed = "abcXYZ012.-_~/:@!*(),;";
+		$allowed = 'abcXYZ012.-_~/:@!*(),;';
 		$result = Helper::qencode($allowed, $allowed);
 		$this->assertStringContainsString($allowed, $result);
 	}
@@ -267,15 +267,15 @@ final class HelperTest extends TestCase
 
 	public function test_stringify_booleans(): void
 	{
-		$this->assertSame('true',  Helper::stringify(true));
+		$this->assertSame('true', Helper::stringify(true));
 		$this->assertSame('false', Helper::stringify(false));
 	}
 
 	public function test_stringify_numbers(): void
 	{
-		$this->assertSame('42',   Helper::stringify(42));
+		$this->assertSame('42', Helper::stringify(42));
 		$this->assertSame('3.14', Helper::stringify(3.14));
-		$this->assertSame('-7',   Helper::stringify(-7));
+		$this->assertSame('-7', Helper::stringify(-7));
 	}
 
 	public function test_stringify_plain_string(): void
@@ -318,8 +318,9 @@ final class HelperTest extends TestCase
 	public function test_stringify_string_with_control_chars(): void
 	{
 		$result = Helper::stringify("hi\nthere");
+		$this->assertIsString($result);
 		$this->assertStringStartsWith('"', $result);
-		$this->assertStringEndsWith('"',   $result);
+		$this->assertStringEndsWith('"', $result);
 		$this->assertStringContainsString('\\n', $result);
 	}
 
@@ -342,14 +343,15 @@ final class HelperTest extends TestCase
 
 	public function test_stringify_compact_array(): void
 	{
-		$this->assertSame('[1,2,3]',       Helper::stringify([1, 2, 3], 1));
-		$this->assertSame("['k'=>'v']",    Helper::stringify(['k' => 'v'], 1));
+		$this->assertSame('[1,2,3]', Helper::stringify([1, 2, 3], 1));
+		$this->assertSame("['k'=>'v']", Helper::stringify(['k' => 'v'], 1));
 	}
 
 	public function test_stringify_object(): void
 	{
 		$obj = new \stdClass();
 		$result = Helper::stringify($obj);
+		$this->assertIsString($result);
 		$this->assertStringContainsString('*CLASS:stdClass*', $result);
 	}
 
@@ -363,8 +365,8 @@ final class HelperTest extends TestCase
 	{
 		foreach ([1, 'hello', [1, 2, 3], ['k' => 'v']] as $value)
 		{
-			$code = (string) Helper::stringify($value, 1, 0);
-			$this->assertNotFalse($code);
+			$code = Helper::stringify($value, 1, 0);
+			$this->assertIsString($code);
 			$this->assertSame($value, eval("return $code;"));
 		}
 	}
@@ -383,7 +385,7 @@ final class HelperTest extends TestCase
 	{
 		// should not throw even if given a weird value
 		$result = Helper::callee('');
-		$this->assertIsString($result);
+		$this->assertSame('?', $result);
 	}
 
 	public function test_callee_finds_caller_in_matching_class(): void
@@ -396,7 +398,6 @@ final class HelperTest extends TestCase
 		};
 
 		$result = $caller->call_me();
-		$this->assertIsString($result);
 		$this->assertMatchesRegularExpression('/^(\?|[^:]+:\d+)$/', $result);
 	}
 
@@ -409,6 +410,7 @@ final class HelperTest extends TestCase
 		$tmp = sys_get_temp_dir() . '/templatest_dbg_' . uniqid();
 		mkdir($tmp);
 		$original = getcwd();
+		$this->assertIsString($original);
 		chdir($tmp);
 
 		try
@@ -417,9 +419,10 @@ final class HelperTest extends TestCase
 
 			$this->assertFileExists($tmp . '/DEBUG');
 			$contents = file_get_contents($tmp . '/DEBUG');
+			$this->assertIsString($contents);
 			$this->assertStringContainsString('hello', $contents);
 			$this->assertStringContainsString('world', $contents);
-			$this->assertStringContainsString('42',    $contents);
+			$this->assertStringContainsString('42', $contents);
 		}
 		finally
 		{
@@ -434,6 +437,7 @@ final class HelperTest extends TestCase
 		$tmp = sys_get_temp_dir() . '/templatest_dbg_' . uniqid();
 		mkdir($tmp);
 		$original = getcwd();
+		$this->assertIsString($original);
 		chdir($tmp);
 
 		try
@@ -441,6 +445,7 @@ final class HelperTest extends TestCase
 			Helper::dbg([1, 2, 3]);
 			$this->assertFileExists($tmp . '/DEBUG');
 			$contents = file_get_contents($tmp . '/DEBUG');
+			$this->assertIsString($contents);
 			$this->assertStringContainsString('[1, 2, 3]', $contents);
 		}
 		finally

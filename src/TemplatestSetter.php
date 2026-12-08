@@ -4,33 +4,128 @@ declare(strict_types=1);
 
 namespace Templatest;
 
-use Templatest\Helper;
-
+/**
+ * Writes values into the chunks of a compiled pattern.
+ *
+ * @phpstan-import-type AnySet from Templatest
+ * @phpstan-import-type Pattern from Templatest
+ * @phpstan-import-type Store from Templatest
+ */
 class TemplatestSetter extends TemplatestFilters
 {
-	const ESCAPER = 'raw'; // default escaper
-	protected $store;
-	protected $block;
-	protected $loc;
-	protected $pre;
+	/**
+	 * Default escaper.
+	 */
+	public const ESCAPER = 'raw';
 
-	public function __construct(&$store)
+	/**
+	 * Compiled template.
+	 *
+	 * @var Store
+	 */
+	protected array $store;
+
+	/**
+	 * Whether the tag which is currently processed is used as a block.
+	 */
+	protected bool $block = false;
+
+	/**
+	 * @param Store $store compiled template
+	 */
+	public function __construct(array &$store)
 	{
 		$this->store = &$store;
 		parent::__construct();
 	}
 
-	public function assign(&$tpl, $sub, $text, $prefix0 = null, $static = false)
+	/**
+	 * Write a value into the chunk which belongs to the given tag.
+	 *
+	 * @param Pattern  $tpl     pattern which receives the value
+	 * @param AnySet   $sub     tag the value belongs to
+	 * @param mixed    $text    value to write
+	 * @param int|null $prefix0 known indentation of the pattern
+	 * @param int|bool $static  1 = do not mark as set, 2 = default value
+	 */
+	public function assign(array &$tpl, array $sub, mixed $text, ?int $prefix0 = null, int|bool $static = false): void
 	{
 		if ($text === false || $text === null)
 		{
 			return;
 		}
 
-		[$place, $lineno, $block, $pipe] = $sub;
+		$processed = $this->process($tpl, $sub, $text, $prefix0);
+
+		if ($processed === null)
+		{
+			return;
+		}
+
+		$place  = $sub['place'];
+		$chunks = $tpl['chunks'] ?? [];
+
+		if (isset($prefix0) && isset($tpl['sets'][$place]))
+		{
+			// precomputed prefix is known for patterns only. so append, for auto-commit
+			$chunks[$place] = ($chunks[$place] ?? '') . $processed;
+		}
+		elseif ($static !== 2 || ($chunks[$place] ?? '') === '')
+		{
+			// vars & pulls
+			$chunks[$place] = $processed;
+		}
+
+		$tpl['chunks'] = $chunks;
+
+		if (!$static)
+		{
+			$sets       = $tpl['sets'] ?? [];
+			$sets[$place] = 1;
+			$tpl['sets'] = $sets;
+		}
+	}
+
+	/**
+	 * Process a value the same way `assign()` does, but return it instead of
+	 * writing it into the chunks of the pattern.
+	 *
+	 * @param Pattern  $tpl     pattern which receives the value
+	 * @param AnySet   $sub     tag the value belongs to
+	 * @param mixed    $text    value to process
+	 * @param int|null $prefix0 known indentation of the pattern
+	 *
+	 * @return string|null processed value or null when the value is skipped
+	 */
+	public function render(array $tpl, array $sub, mixed $text, ?int $prefix0 = null): ?string
+	{
+		if ($text === false || $text === null)
+		{
+			return null;
+		}
+
+		return $this->process($tpl, $sub, $text, $prefix0);
+	}
+
+	/**
+	 * Run a value through the filter pipe and the indentation rules.
+	 *
+	 * @param Pattern  $tpl     pattern which receives the value
+	 * @param AnySet   $sub     tag the value belongs to
+	 * @param mixed    $text    value to process
+	 * @param int|null $prefix0 known indentation of the pattern
+	 *
+	 * @return string|null processed value or null when the value is skipped
+	 */
+	private function process(array $tpl, array $sub, mixed $text, ?int $prefix0 = null): ?string
+	{
+		$place = $sub['place'];
+		$line  = $sub['line'];
+		$block = $sub['block'];
+		$pipe  = $sub['pipe'];
 
 		// set for
-		$this->loc = $this->store[2][$tpl['file']][0] . ':' . $lineno;
+		$this->loc   = ($this->store['files'][$tpl['file']][0] ?? '?') . ':' . $line;
 		$this->block = ($block !== false);
 
 		$filter = -1;
@@ -41,10 +136,11 @@ class TemplatestSetter extends TemplatestFilters
 
 			if (str_contains($filter, '.'))
 			{
+				// sugar: "foo.bar" means "take the index bar of the current value"
 				array_unshift($act, $filter);
 				$filter = 'index';
 			}
-			else if (!$filter || $filter == 'raw')
+			elseif (!$filter || $filter === 'raw')
 			{
 				$filter = 'escape';
 				array_unshift($act, 'raw');
@@ -54,22 +150,44 @@ class TemplatestSetter extends TemplatestFilters
 
 			if ($text === false || $text === null)
 			{
-				return;
+				return null;
 			}
 		}
 
-		// check if the value can be converted to string
-		if (is_array($text)
-			|| !(is_object($text)? method_exists($text, '__toString') : settype($text, 'string')))
+		if ($text === false || $text === null)
 		{
-			$text = Helper::stringify($text);
+			return null;
+		}
+
+		// check if the value can be converted to string
+		if (is_object($text))
+		{
+			if (method_exists($text, '__toString'))
+			{
+				$text = (string) $text;
+			}
+			else
+			{
+				$text = Helper::to_text(Helper::stringify($text));
+				$this->report_error('value expected to be string, not ', $text);
+			}
+		}
+		elseif (is_array($text))
+		{
+			$text = Helper::to_text(Helper::stringify($text));
 			$this->report_error('value expected to be string, not ', $text);
+		}
+		else
+		{
+			$text = Helper::to_text($text);
 		}
 
 		// if last filter is not escape and we setting data (not subpattern) - do default escaping
-		if ($filter != 'escape' && $filter != 'e' && !isset($prefix0) && ($e = @$tpl['escape'] ?: self::ESCAPER) !== 'raw')
+		$mode = ($tpl['escape'] ?? '') ?: self::ESCAPER;
+
+		if ($filter !== 'escape' && $filter !== 'e' && !isset($prefix0) && $mode !== 'raw')
 		{
-			$text = $this->call_filter('escape', $text, [$e]);
+			$text = Helper::to_text($this->call_filter('escape', $text, [$mode]));
 		}
 
 		// remove \0 \r \v
@@ -78,33 +196,34 @@ class TemplatestSetter extends TemplatestFilters
 		if ($this->block && !$this->pre)
 		{
 			// auto-indenting..
-			$prefix = !empty($prefix0)? $prefix0 : Templatest::compute_prefix($text);
+			$prefix = ($prefix0 !== null && $prefix0 > 0) ? $prefix0 : Templatest::compute_prefix($text);
 
 			if ($prefix || $block)
 			{
 				$lines = explode("\n", $text);
 
-				foreach ($lines as &$line)
+				foreach ($lines as &$one_line)
 				{
 					// all-whitespace lines are converted to empty lines
-					if (($ws = strspn($line, " \t")) >= ($strlen = strlen($line)))
+					if (($ws = strspn($one_line, " \t")) >= strlen($one_line))
 					{
-						$line = '';
+						$one_line = '';
 					}
-					else if (!$prefix || !$ws)
+					elseif (!$prefix || !$ws)
 					{
-						$line = $block . $line;
+						$one_line = $block . $one_line;
 					}
-					else if ($ws <= $prefix)
+					elseif ($ws <= $prefix)
 					{
 						// protect non-whitespace prefix - this CAN happen for precomputed prefixes
-						$line = $block . substr($line, $ws);
+						$one_line = $block . substr($one_line, $ws);
 					}
 					else
 					{
-						$line = $block . substr($line, $prefix);
+						$one_line = $block . substr($one_line, $prefix);
 					}
 				}
+				unset($one_line);
 
 				$text = implode("\n", $lines);
 			}
@@ -137,49 +256,43 @@ class TemplatestSetter extends TemplatestFilters
 			}
 		}
 
-		if (isset($prefix0) && isset($tpl['sets'][$place]))
-		{
-			// precomputed prefix is known for patterns only. so append, for auto-commit
-			$tpl['chunks'][$place] .= $text;
-		}
-		else if ($static != 2 || $tpl['chunks'][$place] === '') // do not place defaults in .patch'ed places
-		{
-			// vars & pulls
-			$tpl['chunks'][$place] = $text;
-		}
-
-		if (!$static)
-		{
-			$tpl['sets'][$place] = 1;
-		}
+		return $text;
 	}
 
-	public function patch($patname, $varname, $value, $loc)
+	/**
+	 * Set a variable of a pattern to a fixed value.
+	 */
+	public function patch(string $pat_name, string $var_name, string $value, string $loc): void
 	{
-		if (!isset($this->store[$patname]['chunks']))
+		if (!isset($this->store['patterns'][$pat_name]['chunks']))
 		{
-			trigger_error('unknown pattern ' . $patname . ' at ' . $loc, E_USER_WARNING);
-		}
-		else
-		{
-			$pat = &$this->store[$patname];
+			trigger_error('unknown pattern ' . $pat_name . ' at ' . $loc, E_USER_WARNING);
 
-			if (!isset($pat['var'][$varname]))
-			{
-				trigger_error('unknown variable ' . $varname . ' at ' . $loc, E_USER_WARNING);
-			}
-			else
-			{
-				foreach ($pat['var'][$varname] as &$var)
-				{
-					$this->assign($pat, $var, $value, null, 1);
-				}
-			}
+			return;
 		}
+
+		if (!isset($this->store['patterns'][$pat_name]['var'][$var_name]))
+		{
+			trigger_error('unknown variable ' . $var_name . ' at ' . $loc, E_USER_WARNING);
+
+			return;
+		}
+
+		$pat = $this->store['patterns'][$pat_name];
+
+		foreach ($pat['var'][$var_name] as $var)
+		{
+			$this->assign($pat, $var, $value, null, 1);
+		}
+
+		$this->store['patterns'][$pat_name] = $pat;
 	}
 
-	protected function report_error()
+	/**
+	 * Report a problem to the user.
+	 */
+	protected function report_error(string ...$parts): void
 	{
-		trigger_error(implode('', func_get_args()) . ' at ' . Helper::callee('Templatest*'), E_USER_WARNING);
+		trigger_error(implode('', $parts) . ' at ' . Helper::callee('Templatest*'), E_USER_WARNING);
 	}
 }

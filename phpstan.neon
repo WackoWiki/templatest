@@ -1,0 +1,14 @@
+includes:
+	- vendor/phpstan/phpstan-phpunit/extension.neon
+	- vendor/phpstan/phpstan-phpunit/rules.neon
+
+parameters:
+	level: max
+	paths:
+		- src
+		- tests
+	bootstrapFiles:
+		- vendor/autoload.php
+	treatPhpDocTypesAsCertain: false
+	reportMagicMethods: false
+	reportMagicProperties: false

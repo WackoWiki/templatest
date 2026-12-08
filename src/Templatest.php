@@ -4,25 +4,148 @@ declare(strict_types=1);
 
 namespace Templatest;
 
-use Templatest\Helper;
+use Templatest\Exception\RuntimeException;
 
-// push-style (with pull methods for e.g. csrf & i18n) lazy topo-ordered
-// incremental building liberated from von neumann style applicative
-// transition template engine for WackoWiki ;)
-
-// TODO:
-
+/**
+ * Push-style (with pull methods for e.g. csrf & i18n) lazy topo-ordered
+ * incremental building liberated from von Neumann style applicative
+ * transition template engine for WackoWiki.
+ *
+ * Template syntax
+ * ---------------
+ *
+ * A pattern is introduced by a line like `[ === main === ]`.  The number of
+ * equal signs is free.  A pattern is *not* terminated, it ends where the next
+ * pattern begins or at the end of the file.
+ *
+ * Inside a pattern a tag is a bracketed, quoted string:
+ *
+ *	[ ' content ' ]
+ *
+ * The number of quotes in front of and behind the content has to be the same,
+ * but it does not select the kind of the tag.  The content decides:
+ *
+ * - `name`       a variable, `name` must be alphanumeric and start with a
+ *                letter
+ * - `prefix:`    a pull action without arguments
+ * - `prefix: a`  a pull action with arguments
+ * - `pattern`    a reference to another pattern, if a pattern of that name
+ *                exists
+ *
+ * The content may be followed by a filter pipe:
+ *
+ *	[ ' name | upper | default "anonymous" ' ]
+ *
+ * A subpattern can be defined inline:
+ *
+ *	[= item _ =
+ *		<li>[ ' text ' ]</li>
+ *	=]
+ *
+ * The trailing underscore makes the definition anonymous, it is then only
+ * reachable through the name which is given to it.  A definition without the
+ * underscore is reachable by its own name.
+ *
+ * Before the first pattern a file may contain setup directives:
+ *
+ *	.escape html
+ *	.escape html <pattern>
+ *	.patch <pattern> <variable> <value>
+ *	.include <file>
+ *
+ * @phpstan-type Pipe list<string>
+ * @phpstan-type PipeList list<Pipe>
+ * @phpstan-type VarSet array{place: int, line: int, block: string|false, pipe: PipeList}
+ * @phpstan-type SubSet array{place: int, line: int, block: string|false, pipe: PipeList, pattern: string, instance: Pattern|null}
+ * @phpstan-type PullSet array{place: int, line: int, block: string|false, pipe: PipeList, id: string, args: list<string>}
+ * @phpstan-type AnySet VarSet|SubSet|PullSet
+ * @phpstan-type TextLine array{line: int, text: string}
+ * @phpstan-type Pattern array{
+ *     file: int,
+ *     line: int,
+ *     chunks: array<int, string>,
+ *     prefix?: int,
+ *     static?: int,
+ *     var?: array<string, list<VarSet>>,
+ *     sub?: array<string, array<int, SubSet>>,
+ *     pull?: list<PullSet>,
+ *     escape?: string,
+ *     sets?: array<int, int>,
+ *     set?: array<string, int>
+ * }
+ * @phpstan-type Patterns array<string, Pattern>
+ * @phpstan-type DraftPattern array{file: int, line: int, text: list<TextLine>}
+ * @phpstan-type DraftPatterns array<string, DraftPattern>
+ * @phpstan-type SetupEscape array{kind: 'escape', loc: string, mode: string, pattern: string|null}
+ * @phpstan-type SetupPatch array{kind: 'patch', loc: string, pattern: string, var: string, value: string}
+ * @phpstan-type Setup list<SetupEscape|SetupPatch>
+ * @phpstan-type FileTime array{0: string, 1: int}
+ * @phpstan-type Draft array{main: string, setup: Setup, patterns: DraftPatterns}
+ * @phpstan-type Store array{
+ *     main: string,
+ *     file: string,
+ *     files: list<FileTime>,
+ *     version: int,
+ *     setup: Setup,
+ *     patterns: Patterns
+ * }
+ */
 class Templatest
 {
-	const CODE_VERSION = 7; // to not read incompatible cached data
-	private const CACHE_FILE_MODE = 0640; // per-file mode for cache files
+	/**
+	 * Bumped whenever the compiled layout changes so that stale cache files
+	 * are not mistaken for usable ones.
+	 */
+	public const CODE_VERSION = 9;
 
-	private static $store = [];
-	private static $filetimes;
-	private static $filecount;
-	private static $fileidx;
-	private static $error;
-	private static $setter;
+	/**
+	 * Per file mode for cache files.
+	 */
+	private const CACHE_FILE_MODE = 0640;
+
+	/**
+	 * Maximum depth of nested `.include` directives.
+	 */
+	private const MAX_INCLUDE_LEVEL = 4;
+
+	/**
+	 * Pattern delimiter, e.g. `[ ==== main ==== ]`.
+	 */
+	private const PATTERN_OPEN_RE = '/^\h*\[\h*=+\h*([a-z][a-z\d]*)\h*=+\h*\]\h*$/i';
+
+	/**
+	 * Inline subpattern definition, e.g. `[= item _ =`.
+	 */
+	private const SUBPATTERN_OPEN_RE = '/^(\h*)\[\h*=+\h*([a-z][a-z\d]*)(\h+(_|[a-z][a-z\d]*))?\b(.*?)\h*=+\h*$/i';
+
+	/**
+	 * Inline subpattern terminator, e.g. `=]`.
+	 */
+	private const SUBPATTERN_CLOSE_RE = '/^\h*=+\h*\]\h*$/i';
+
+	/**
+	 * @var array<string, Store>
+	 */
+	private static array $store = [];
+
+	/**
+	 * @var list<FileTime>
+	 */
+	private static array $file_times = [];
+
+	private static int $file_count = 0;
+
+	/**
+	 * @var array<string, int>
+	 */
+	private static array $file_idx = [];
+
+	/**
+	 * @var list<string>
+	 */
+	private static array $error = [];
+
+	private static ?TemplatestSetter $setter = null;
 
 	/**
 	 * Reset all static state. Intended for test isolation only.
@@ -30,40 +153,55 @@ class Templatest
 	 */
 	public static function reset_state(): void
 	{
-		static::$store      = [];
-		static::$filetimes  = null;
-		static::$filecount  = 0;
-		static::$fileidx    = null;
-		static::$error      = null;
-		static::$setter     = null;
+		self::$store      = [];
+		self::$file_times = [];
+		self::$file_count = 0;
+		self::$file_idx   = [];
+		self::$error      = [];
+		self::$setter     = null;
 	}
 
-	public static function read($filename, $cache_dir = null)
+	/**
+	 * Compile (or load from cache) a template and return a renderable instance.
+	 *
+	 * @param string      $filename  template file to read
+	 * @param string|null $cache_dir optional directory for compiled cache files
+	 */
+	public static function read(string $filename, ?string $cache_dir = null): TemplatestUser
 	{
-		$cache = &static::$store[$filename];
+		$cache = &self::$store[$filename];
 
 		if (!isset($cache))
 		{
-			if ($cache_dir)
+			$cache_file = null;
+
+			if ($cache_dir !== null)
 			{
-				$cachefile = Helper::join_path($cache_dir, strtr($filename, '/', '@'));
+				$cache_file = Helper::join_path($cache_dir, strtr($filename, '/', '@'));
 
-				clearstatcache();
-
-				// read cache file only if w-bits set - 'turn cache off' feature
-				if ((@fileperms($cachefile) & 0222)
-					&& ($text = file_get_contents($cachefile))
-					&& ($cache = Helper::unserialize_data($text)))
+				if ($cache_file === false)
 				{
-					if (@$cache[3] != static::CODE_VERSION)
-					{
-						$cache = null;
-					}
-					else
-					{
-						foreach ($cache[2] as $one)
+					$cache_file = null;
+				}
+				else
+				{
+					clearstatcache();
+
+					// read cache file only if w-bits set - 'turn cache off' feature
+					if ((@fileperms($cache_file) & 0222)
+						&& ($text = file_get_contents($cache_file))
+						&& ($decoded = Helper::unserialize_data($text))
+						// a cache file which was written by another version of
+						// the engine uses another layout, it is discarded
+						// silently and rewritten with the current one below
+						&& self::is_usable_store($decoded)
+					) {
+						$cache = $decoded;
+
+						foreach ($cache['files'] as $one)
 						{
 							[$fname, $ftime] = $one;
+
 							if (!($mtime = @filemtime($fname)) || $mtime != $ftime)
 							{
 								$cache = null;
@@ -76,79 +214,81 @@ class Templatest
 
 			if (!isset($cache))
 			{
-				static::$filecount = 0;
-				static::$error =
-				static::$fileidx =
-				static::$filetimes = [];
+				self::$file_count = 0;
+				self::$file_idx   = [];
+				self::$file_times = [];
+				self::$error      = [];
 
-				$store = static::parse_file($filename);
+				$draft = self::parse_file($filename);
 
-				if (!static::$error && !isset($store[0]))
+				$patterns = $draft['patterns'];
+
+				self::inline_definitions($patterns);
+
+				$compiled = [];
+
+				foreach ($patterns as $name => $one)
 				{
-					static::$error[] = 'no main template found';
+					$compiled[$name] = self::compile($one, $patterns);
 				}
 
-				// store file meta-info
-				$store[1] = $filename;
-				$store[2] = static::$filetimes;
-				$store[3] = static::CODE_VERSION;
+				$store = [
+					'main'     => $draft['main'],
+					'file'     => $filename,
+					'files'    => self::$file_times,
+					'version'  => self::CODE_VERSION,
+					'setup'    => $draft['setup'],
+					'patterns' => $compiled,
+				];
 
-				static::inline_definitions($store);
-
-				foreach ($store as &$meta)
+				if (!self::has_errors() && $store['main'] === '')
 				{
-					if (isset($meta['text']))
-					{
-						static::compile($meta, $store);
-					}
+					self::$error[] = 'no main template found';
 				}
 
-				if (static::$error)
+				if (self::has_errors())
 				{
-					static::aband(implode(', ', static::$error) . ' in ' . $filename);
+					self::aband(implode(', ', self::$error) . ' in ' . $filename);
 				}
 
-				static::$setter = new TemplatestSetter($store);
+				self::$setter = new TemplatestSetter($store);
+
 				// TODO set encoding
 
 				// patches & default encodings
-				if (isset($store['setup']))
+				foreach ($store['setup'] as $one)
 				{
-					foreach ($store['setup'] as $one)
+					switch ($one['kind'])
 					{
-						switch ($one[0])
-						{
-							case 'escape':
-								[$_dummy, $loc, $mode, $patname] = $one;
-								foreach ($store as $name => &$pat)
+						case 'escape':
+							foreach ($store['patterns'] as $name => &$pat)
+							{
+								if (isset($pat['escape']) ? $name === $one['pattern'] : !$one['pattern'])
 								{
-									if (isset($pat['chunks']) && (isset($pat['escape'])? $name === $patname : !$patname))
-									{
-										$pat['escape'] = $mode;
-									}
+									$pat['escape'] = $one['mode'];
 								}
-								break;
+							}
+							unset($pat);
+							break;
 
-							case 'patch':
-								[$_dummy, $loc, $patname, $varname, $value] = $one;
-								static::$setter->patch($patname, $varname, $value, $loc);
-								break;
-						}
+						case 'patch':
+							self::$setter->patch($one['pattern'], $one['var'], $one['value'], $one['loc']);
+							break;
 					}
-
-					unset($store['setup']);
 				}
 
-				static::inline_static_subs($store);
-				static::inline_defaults($store);
+				$store['setup'] = [];
+
+				self::inline_static_subs($store);
+				self::inline_defaults($store);
 
 				// cache to file
 				// we won't write cache if w-bits is off, per-file 'turn cache off' feature
-				if (isset($cachefile) && (!@file_exists($cachefile) || (@fileperms($cachefile) & 0222)))
-				{
-					$text = Helper::serialize_data($store);
-					file_put_contents($cachefile, $text);
-					chmod($cachefile, static::CACHE_FILE_MODE);
+				if ($cache_file !== null
+					&& (!@file_exists($cache_file) || (@fileperms($cache_file) & 0222))
+				) {
+					file_put_contents($cache_file, Helper::serialize_data($store));
+					chmod($cache_file, self::CACHE_FILE_MODE);
 				}
 
 				// cache to factory
@@ -156,102 +296,224 @@ class Templatest
 			}
 		}
 
-		return new TemplatestUser($cache, $cache[0]);
+		return new TemplatestUser($cache, $cache['main']);
 	}
 
-	private static function parse_file($file, $level = 0): array
+	/**
+	 * Report whether a problem was found while parsing the template.
+	 */
+	private static function has_errors(): bool
 	{
-		$store['setup'] = [];
+		return self::$error !== [];
+	}
 
-		if ($level > 4)
+	/**
+	 * Check whether the content of a cache file can be used as a compiled store.
+	 *
+	 * A cache file which was written by another version of the engine uses a
+	 * different layout.  Such a file is discarded silently, the template is
+	 * compiled again and the cache file is rewritten with the current layout.
+	 *
+	 * @phpstan-assert-if-true Store $decoded
+	 */
+	private static function is_usable_store(mixed $decoded): bool
+	{
+		if (!is_array($decoded) || ($decoded['version'] ?? null) !== self::CODE_VERSION)
 		{
-			static::$error[] = 'too deep template inclusion';
+			return false;
+		}
+
+		$main = $decoded['main'] ?? null;
+
+		if (!is_string($main) || $main === '')
+		{
+			return false;
+		}
+
+		$patterns = $decoded['patterns'] ?? null;
+
+		if (!is_array($patterns) || !isset($patterns[$main]))
+		{
+			return false;
+		}
+
+		$files = $decoded['files'] ?? null;
+
+		if (!is_array($files))
+		{
+			return false;
+		}
+
+		foreach ($files as $one)
+		{
+			if (!is_array($one) || !is_string($one[0] ?? null) || !is_int($one[1] ?? null))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Parse a template file into patterns and setup directives.
+	 *
+	 * @return Draft
+	 */
+	private static function parse_file(string $file, int $level = 0): array
+	{
+		/** @var Draft $store */
+		$store = [
+			'main'     => '',
+			'setup'    => [],
+			'patterns' => [],
+		];
+
+		if ($level > self::MAX_INCLUDE_LEVEL)
+		{
+			self::$error[] = 'too deep template inclusion';
+
 			return $store;
 		}
 
 		if (!(@is_file($file) && @is_readable($file)))
 		{
-			static::$error[] = 'template file ' . $file . ' not found';
+			self::$error[] = 'template file ' . $file . ' not found';
+
 			return $store;
 		}
 
-		if (isset(static::$fileidx[$file]))
+		if (isset(self::$file_idx[$file]))
 		{
-			$fileidx = static::$fileidx[$file];
+			$file_idx = self::$file_idx[$file];
 		}
 		else
 		{
-			$fileidx = static::$fileidx[$file] = static::$filecount++;
-			static::$filetimes[$fileidx] = [$file, filemtime($file)];
+			$file_idx = self::$file_idx[$file] = self::$file_count++;
+			self::$file_times[$file_idx] = [$file, (int) filemtime($file)];
 		}
 
 		$part = '';
-		foreach (file($file) as $lineno => $line)
+		$text = [];
+
+		$lines = file($file);
+
+		if ($lines === false)
+		{
+			self::$error[] = 'cannot read template file ' . $file;
+
+			return $store;
+		}
+		foreach ($lines as $line_no => $line)
 		{
 			if (preg_match('@^\h*\[\h*=+\h*(?://|#).*=+\h*\]\h*$@i', $line))
 			{
 				// [ ==== // some text === ] comment
+				continue;
 			}
-			else if (preg_match('/^\h*\[\h*=+\h*([a-z][a-z\d]*)\h*=+\h*\]\h*$/i', $line, $match))
+
+			if (preg_match(self::PATTERN_OPEN_RE, $line, $match))
 			{
-				if (!$part && !$level)
+				if ($part !== '')
 				{
-					$store[0] = $match[1]; // save first ("main") pattern name in [0]
+					$store['patterns'][$part]['text'] = $text;
 				}
 
 				$part = $match[1];
-				$store[$part]['text'] = [];
-				$store[$part]['file'] = $fileidx;
-				$store[$part]['line'] = $lineno + 1;
+				$text = [];
+
+				if ($store['main'] === '' && $level === 0)
+				{
+					$store['main'] = $part; // save first ("main") pattern name
+				}
+
+				$store['patterns'][$part] = [
+					'file' => $file_idx,
+					'line' => $line_no + 1,
+					'text' => [],
+				];
+
+				continue;
 			}
-			else if ($part)
+
+			if ($part !== '')
 			{
-				$line = static::sanitize($line);
+				$line = self::sanitize($line);
+
 				if (!str_ends_with($line, "\n"))
 				{
 					$line .= "\n";
 				}
 
-				$store[$part]['text'][] = [$lineno + 1, $line];
+				$text[] = [
+					'line' => $line_no + 1,
+					'text' => $line,
+				];
+
+				continue;
 			}
-			else
+
+			// setup directives are only allowed outside of patterns
+			$act = self::split_tag($line, false);
+			$n   = count($act);
+
+			switch ((string) ($act[0] ?? ''))
 			{
-				$act	= static::split_tag($line, false);
-				$n		= count($act);
-				// TODO err diags?
-				switch ((string) @$act[0])
-				{
-					case '.escape':
-						if ($n == 2 || $n == 3)
-						{
-							$store['setup'][] = ['escape', $file . ':' . ($lineno + 1), $act[1], @$act[2]];
-						}
-						break;
+				case '.escape':
+					if ($n == 2 || $n == 3)
+					{
+						$store['setup'][] = [
+							'kind'    => 'escape',
+							'loc'     => $file . ':' . ($line_no + 1),
+							'mode'    => $act[1],
+							'pattern' => $act[2] ?? null,
+						];
+					}
+					break;
 
-					case '.patch':
-						if ($n == 4)
-						{
-							$store['setup'][] = ['patch', $file . ':' . ($lineno + 1), $act[1], $act[2], $act[3]];
-						}
-						break;
+				case '.patch':
+					if ($n == 4)
+					{
+						$store['setup'][] = [
+							'kind'    => 'patch',
+							'loc'     => $file . ':' . ($line_no + 1),
+							'pattern' => $act[1],
+							'var'     => $act[2],
+							'value'   => $act[3],
+						];
+					}
+					break;
 
-					case '.include':
-						if ($n == 2)
-						{
-							$incl = static::parse_file(Helper::join_path(dirname($file), $act[1]), $level + 1);
-							$setup = array_merge($store['setup'], $incl['setup']);
-							$store = array_merge($store, $incl);
-							$store['setup'] = $setup;
-						}
-						break;
-				}
+				case '.include':
+					if ($n == 2)
+					{
+						$included = self::parse_file(
+							Helper::join_path(dirname($file), $act[1]) ?: '',
+							$level + 1
+						);
+
+						$store['setup']    = array_merge($store['setup'], $included['setup']);
+						$store['patterns'] = array_merge($store['patterns'], $included['patterns']);
+					}
+					break;
 			}
+		}
+
+		// flush the last pattern, it may have been terminated implicitly
+		if ($part !== '')
+		{
+			$store['patterns'][$part]['text'] = $text;
 		}
 
 		return $store;
 	}
 
-	private static function inline_definitions(&$store): void
+	/**
+	 * Hoist inline subpattern definitions into standalone patterns.
+	 *
+	 * @param DraftPatterns $patterns patterns of the parsed template
+	 */
+	private static function inline_definitions(array &$patterns): void
 	{
 		// [ ==== abc def ==
 		//   ....
@@ -259,101 +521,128 @@ class Templatest
 		while (!isset($stable))
 		{
 			$stable = true;
-			foreach ($store as &$meta)
+
+			/** @var array{i: int, line: int, recall: string, name: string}|null $pending */
+			$pending = null;
+
+			foreach ($patterns as &$meta)
 			{
-				if (isset($meta['text']))
+				foreach ($meta['text'] as $i => &$num_line)
 				{
-					foreach ($meta['text'] as $i => &$numline)
+					$line_no = $num_line['line'];
+					$line    = $num_line['text'];
+
+					if (preg_match(self::SUBPATTERN_OPEN_RE, $line, $match))
 					{
-						[$lineno, $line] = $numline;
-
-						if (preg_match('/^(\h*)\[\h*=+\h*([a-z][a-z\d]*)(\h+(_|[a-z][a-z\d]*))?\b(.*?)\h*=+\h*$/i', $line, $match))
+						if (($pat_name = $match[4]) !== '')
 						{
-							if (isset($match[4]) && ($patname = $match[4]))
+							if (ctype_punct($pat_name))
 							{
-								if (ctype_punct($patname))
-								{
-									// name anonymous one-off pattern to be unique in global space
-									$patname = pathinfo($store[2][$meta['file']][0], PATHINFO_FILENAME) . ':' . $lineno;
-								}
-
-								$recall		= $match[2] . ' ';
-							}
-							else
-							{
-								$patname	= $match[2];
-								$recall		= '';
+								// name anonymous one-off pattern to be unique in global space
+								$pat_name = pathinfo(self::$file_times[$meta['file']][0], PATHINFO_FILENAME)
+									. ':' . $line_no;
 							}
 
-							$recall = "{$match[1]}[ '''''' {$recall}{$patname}{$match[5]} '''''' ]\n";
-
-							if (isset($store[$patname]))
-							{
-								static::$error[] = 'attempt of redefining pattern ' . $patname . ' at ' . $store[2][$meta['file']][0] . ':' . $lineno;
-							}
-							else
-							{
-								$i0			= $i;
-								$lineno0	= $lineno;
-							}
+							$recall = $match[2] . ' ';
 						}
-						else if (preg_match('/^\h*=+\h*\]\h*$/i', $line, $match) && isset($i0))
+						else
 						{
-							// cut off old [= ... =] block, and replace it with lone recall line
-							$cut = array_splice($meta['text'], $i0, $i + 1 - $i0, [[$lineno0, $recall]]);
+							$pat_name = $match[2];
+							$recall   = '';
+						}
 
-							// define new pattern, it will be globally recallable from now on
-							$store[$patname]['text'] = array_slice($cut, 1, -1);
-							$store[$patname]['file'] = $meta['file'];
-							$store[$patname]['line'] = $lineno0;
+						$recall = "{$match[1]}[ '''''' {$recall}{$pat_name}{$match[5]} '''''' ]\n";
 
-							unset($i0);
-							unset($stable);
-							break 2; // force full rescan - compilation phase not meant to be optimal ;)
+						if (isset($patterns[$pat_name]))
+						{
+							self::$error[] = 'attempt of redefining pattern ' . $pat_name
+								. ' at ' . self::$file_times[$meta['file']][0] . ':' . $line_no;
+						}
+						else
+						{
+							$pending = [
+								'i'      => $i,
+								'line'   => $line_no,
+								'recall' => $recall,
+								'name'   => $pat_name,
+							];
 						}
 					}
+					elseif (preg_match(self::SUBPATTERN_CLOSE_RE, $line) && $pending !== null)
+					{
+						// cut off old [= ... =] block, and replace it with lone recall line
+						$cut = array_splice($meta['text'], $pending['i'], $i + 1 - $pending['i'], [[
+							'line' => $pending['line'],
+							'text' => $pending['recall'],
+						]]);
+
+						// define new pattern, it will be globally recallable from now on
+						$patterns[$pending['name']] = [
+							'file' => $meta['file'],
+							'line' => $pending['line'],
+							'text' => array_slice($cut, 1, -1),
+						];
+
+						$pending = null;
+						unset($stable);
+						break 2; // force full rescan - compilation phase not meant to be optimal ;)
+					}
 				}
+				unset($num_line);
 			}
+			unset($meta);
 		}
 	}
 
-	private static function compile(&$meta, &$store): void
+	/**
+	 * Turn the text of a pattern into a list of chunks.
+	 *
+	 * @param DraftPattern  $draft    pattern to compile
+	 * @param DraftPatterns $patterns all known patterns
+	 *
+	 * @return Pattern compiled pattern
+	 */
+	private static function compile(array $draft, array $patterns): array
 	{
-		$text	= '';
-		$eolpos	= 0;
+		$text     = '';
+		$eol_pos  = 0;
+		$line_pos = [];
 
-		foreach ($meta['text'] as $numline)
+		foreach ($draft['text'] as $num_line)
 		{
-			[$lineno, $line] = $numline;
-			$text .= $line;
-			$linepos[$lineno] = ($eolpos += strlen($line));
+			$text .= $num_line['text'];
+			$line_pos[$num_line['line']] = ($eol_pos += strlen($num_line['text']));
 		}
 
-		unset($meta['text']);
+		// the trailing newlines are not part of the pattern
 		$text = rtrim($text, "\n");
 
-		// pre-compile common \h prefix
-		$meta['prefix'] = static::compute_prefix($text);
+		$meta = [
+			'file'   => $draft['file'],
+			'line'   => $draft['line'],
+			'prefix' => self::compute_prefix($text),
+			'chunks' => [],
+		];
 
-		$chunks	= [];
-		$static	= 1;
-		$offset	= 0;
-		$chunk	= 0; // sorry php, we need to track index instead of using [] appendage
+		$chunks   = [];
+		$static   = 1;
+		$offset   = 0;
+		$chunk    = 0; // sorry php, we need to track index instead of using [] appendage
 
 		// if no matches - page is static
-		if (preg_match_all('/\[\h*(\'+)(.+?)(\'+)\h*\]/s', $text, $matches, PREG_OFFSET_CAPTURE|PREG_SET_ORDER))
+		if (preg_match_all('/\[\h*(\'+)(.+?)(\'+)\h*\]/s', $text, $matches, PREG_OFFSET_CAPTURE | PREG_SET_ORDER))
 		{
 			foreach ($matches as $m)
 			{
 				// skip tags with unequal amount of lead/trail quotes
-				if ($m[1][0] !== $m[3][0])
+				if (strlen($m[1][0]) !== strlen($m[3][0]))
 				{
 					continue;
 				}
 
 				// offset before and after tag
-				$until	= $m[0][1];
-				$next	= $m[0][1] + strlen($m[0][0]);
+				$until = $m[0][1];
+				$next  = $m[0][1] + strlen($m[0][0]);
 
 				// span horizontal spaces around ['...'] tag to find out block or inline usage
 				for ($beg = $until; $beg > $offset && ($text[$beg - 1] === ' ' || $text[$beg - 1] === "\t"); --$beg);
@@ -362,9 +651,9 @@ class Templatest
 				if ((!$beg || $text[$beg - 1] === "\n") && (!isset($text[$end]) || $text[$end] === "\n"))
 				{
 					// block usage - single tag on line with possible whitespace prefix
-					$block	= substr($text, $beg, $until - $beg);
-					$until	= $beg;
-					$next	= $end + 1;
+					$block = substr($text, $beg, $until - $beg);
+					$until = $beg;
+					$next  = $end + 1;
 				}
 				else
 				{
@@ -380,8 +669,8 @@ class Templatest
 
 				$offset = $next;
 
-				$tag	= trim($m[2][0]);
-				$pipe	= static::split_tag($tag);
+				$tag  = trim($m[2][0]);
+				$pipe = self::split_tag($tag);
 
 				// skip comments and empty tags
 				if (!$pipe || !$pipe[0])
@@ -393,66 +682,86 @@ class Templatest
 				$chunks[$placement = $chunk++] = '';
 
 				// find out line number of tag for diags
-				foreach ($linepos as $lineno => $offs)
+				$line_no = 0;
+
+				foreach ($line_pos as $no => $offs)
 				{
 					if ($until < $offs)
 					{
+						$line_no = $no;
+
 						break;
 					}
+
+					$line_no = $no;
 				}
 
-				$loc = static::$filetimes[$meta['file']][0] . ':' . $lineno;
+				$loc = self::$file_times[$meta['file']][0] . ':' . $line_no;
 
-				$arg	= (array) array_shift($pipe);
-				$arg0	= (string) $arg[0];
-				$narg	= count($arg);
+				$arg   = (array) array_shift($pipe);
+				$arg_0 = (string) $arg[0];
+				$n_arg = count($arg);
 
 				// sugar: var.idx  became  var | .idx
-				if ($narg == 1 && ($i = strpos($arg0, '.')) > 0)
+				if ($n_arg == 1 && ($i = strpos($arg_0, '.')) > 0)
 				{
-					array_unshift($pipe, [substr($arg0, $i)]);
-					$arg0 = substr($arg0, 0, $i);
+					array_unshift($pipe, [substr($arg_0, $i)]);
+					$arg_0 = substr($arg_0, 0, $i);
 				}
-
-				// common prefix for all actions
-				$set = [$placement, $lineno, $block, $pipe];
 
 				$static = 0;
-				if ($narg >= 1 && preg_match('/^(\w+):$/', $arg0, $match))
+
+				if (preg_match('/^(\w+):$/', $arg_0, $match))
 				{
-					// pullAction: name
-					$set[] = $match[1];
-					$set[] = array_slice($arg, 1);
-					$meta['pull'][] = $set;
+					// pull action: name
+					$meta['pull'][] = [
+						'place' => $placement,
+						'line'  => $line_no,
+						'block' => $block,
+						'pipe'  => $pipe,
+						'id'    => $match[1],
+						'args'  => array_values(array_slice($arg, 1)),
+					];
 				}
-				else if (($narg == 1 && isset($store[$arg0])) || ($narg == 2 && isset($store[$arg[1]])))
-				{
+				elseif (($n_arg == 1 && isset($patterns[$arg_0]))
+					|| ($n_arg == 2 && isset($patterns[$arg[1]]))
+				) {
 					// pattern call, named or not
-					$name	= $arg0;
-					$pat	= $arg[$narg - 1];
+					$name = $arg_0;
+					$pat  = $arg[$n_arg - 1];
 
 					if (isset($meta['var'][$name]))
 					{
-						static::$error[] = 'cannot redefine variable ' . $name . ' at ' . $loc;
+						self::$error[] = 'cannot redefine variable ' . $name . ' at ' . $loc;
 					}
 
-					$set[] = $pat;
-					$set[] = false;
-					$meta['sub'][$name][] = $set;
+					$meta['sub'][$name][] = [
+						'place'    => $placement,
+						'line'     => $line_no,
+						'block'    => $block,
+						'pipe'     => $pipe,
+						'pattern'  => $pat,
+						'instance' => null,
+					];
 				}
-				else if ($narg == 1 && $arg0 && ctype_alnum($arg0) && ctype_alpha($arg0[0]))
+				elseif ($n_arg == 1 && $arg_0 && ctype_alnum($arg_0) && ctype_alpha($arg_0[0]))
 				{
 					// variable
-					if (isset($meta['sub'][$arg0]))
+					if (isset($meta['sub'][$arg_0]))
 					{
-						static::$error[] = 'cannot redefine subpattern ' . $arg0 . ' at ' . $loc;
+						self::$error[] = 'cannot redefine subpattern ' . $arg_0 . ' at ' . $loc;
 					}
 
-					$meta['var'][$arg0][] = $set;
+					$meta['var'][$arg_0][] = [
+						'place' => $placement,
+						'line'  => $line_no,
+						'block' => $block,
+						'pipe'  => $pipe,
+					];
 				}
 				else
 				{
-					static::$error[] = 'invalid tag \'' . $tag . '\' at ' . $loc;
+					self::$error[] = 'invalid tag \'' . $tag . '\' at ' . $loc;
 				}
 			}
 		}
@@ -465,104 +774,137 @@ class Templatest
 
 		$meta['chunks'] = $chunks;
 		$static && $meta['static'] = 1;
+
+		return $meta;
 	}
 
-	private static function inline_static_subs(&$store): void
+	/**
+	 * Inline static subpatterns into their parents.
+	 *
+	 * @param Store $store compiled template
+	 */
+	private static function inline_static_subs(array &$store): void
 	{
 		// inline static subpatterns
 		while (!isset($stable))
 		{
 			$stable = 0;
-			foreach ($store as $name => &$pat)
+
+			foreach ($store['patterns'] as &$pat)
 			{
-				if (isset($pat['sub']))
+				if (!isset($pat['sub']))
 				{
-					foreach ($pat['sub'] as $subname => &$sublist)
+					continue;
+				}
+
+				foreach ($pat['sub'] as $subname => &$sublist)
+				{
+					foreach ($sublist as $i => &$sub)
 					{
-						foreach ($sublist as $i => &$sub)
+						$incl = $store['patterns'][$sub['pattern']];
+
+						if (isset($incl['static']))
 						{
-							$incl = $store[$sub[4]];
+							self::$setter?->assign($pat, $sub, implode('', $incl['chunks'] ?? []), $incl['prefix'] ?? null, 1);
 
-							if (isset($incl['static']))
+							unset($sublist[$i]);
+
+							if (!$sublist)
 							{
-								static::$setter->assign($pat, $sub, implode('', $incl['chunks']), $incl['prefix'], 1);
+								unset($pat['sub'][$subname]);
 
-								unset($sublist[$i]);
-								if (!$sublist)
+								if (!$pat['sub'])
 								{
-									unset($pat['sub'][$subname]);
-									if (!$pat['sub'])
+									unset($pat['sub']);
+
+									if (empty($pat['var']) && empty($pat['pull']))
 									{
-										unset($pat['sub']);
-										if (!(@$pat['var'] || @$pat['pull']))
-										{
-											$pat['static'] = 2;
-										}
+										$pat['static'] = 2;
 									}
 								}
-
-								unset($stable);
 							}
+
+							unset($stable);
 						}
 					}
+					unset($sub);
 				}
+				unset($sublist);
 			}
+			unset($pat);
 		}
 	}
 
-	private static function inline_defaults(&$store): void
+	/**
+	 * Pre-fill chunks with the default values of their filters.
+	 *
+	 * @param Store $store compiled template
+	 */
+	private static function inline_defaults(array &$store): void
 	{
-		foreach ($store as $name => &$pat)
+		foreach ($store['patterns'] as &$pat)
 		{
 			foreach (['sub', 'var'] as $what)
 			{
-				if (isset($pat[$what]))
+				if (!isset($pat[$what]))
 				{
-					foreach ($pat[$what] as $sublist)
+					continue;
+				}
+
+				foreach ($pat[$what] as $sublist)
+				{
+					foreach ($sublist as $sub)
 					{
-						foreach ($sublist as $sub)
+						foreach ($sub['pipe'] as $act)
 						{
-							foreach ($sub[3] as $act)
+							if (count($act) == 2 && $act[0] === 'default')
 							{
-								if (count($act) == 2 && $act[0] === 'default')
-								{
-									// 2 is to not set if already patched in
-									static::$setter->assign($pat, $sub, $act[1], null, 2);
-								}
+								// 2 is to not set if already patched in
+								self::$setter?->assign($pat, $sub, $act[1], null, 2);
 							}
 						}
 					}
 				}
 			}
 		}
+		unset($pat);
 	}
 
-	// find the largest common whitespace prefix of non-empty lines in pattern, for auto-indent
-	// NB also used by TemplatestSetter class
-	public static function compute_prefix($text): int
+	/**
+	 * Find the largest common whitespace prefix of non-empty lines in pattern, for auto-indent.
+	 * NB also used by TemplatestSetter class.
+	 */
+	public static function compute_prefix(string $text): int
 	{
-		$result	= 0;
-		$len	= strlen($text);
+		$result = 0;
+		$len    = strlen($text);
+		$base   = null;
 
 		for ($i = 0; $i < $len; $i = $eol + 1)
 		{
 			$eol = strpos($text, "\n", $i);
-			$eol !== false || $eol = $len;
+
+			if ($eol === false)
+			{
+				$eol = $len;
+			}
 
 			// we have no interest in empty or all-whitespace lines
 			if ($i + ($ws = strspn($text, " \t", $i)) < $eol)
 			{
 				$prefix = substr($text, $i, $ws);
-				if (!isset($base))
+
+				if ($base === null)
 				{
 					$base = $prefix;
+
 					if (($result = $ws) == 0)
 					{
 						break;
 					}
 				}
 				// bithack to find index of first differing char in two strings
-				else if (($diff = strspn($base ^ $prefix, "\0")) < $result)
+				elseif (($diff = strspn($base ^ $prefix, "\0")) < $result)
 				{
 					if (($result = $diff) == 0)
 					{
@@ -575,25 +917,36 @@ class Templatest
 		return $result;
 	}
 
-	// split tag - var | join ", " | raw | - into arg pipe list
-	private static function split_tag($tag, $piping = true)
+	/**
+	 * Split tag - var | join ", " | raw | - into arg pipe list.
+	 *
+	 * @return ($piping is true ? list<list<string>> : list<string>)
+	 */
+	private static function split_tag(string $tag, bool $piping = true): array
 	{
-		$split = preg_match_all('/"(?:\\\\.|[^\\\\"])*"|\'(?:\\\\.|[^\\\\\'])*\'|\||[^\s\|\'"]+/', $tag, $matches)? $matches[0] : [];
+		$raw = preg_match_all('/"(?:\\\\.|[^\\\\"])*"|\'(?:\\\\.|[^\\\\\'])*\'|\||[^\s\|\'"]+/', $tag, $matches)
+			? $matches[0]
+			: [];
 
-		foreach ($split as $i => &$one)
+		$split = [];
+
+		foreach ($raw as $i => $one)
 		{
 			if ($one[0] == '#' || !strncmp($one, '//', 2))
 			{
-				$split = array_slice($split, 0, $i);
+				// comment - everything before it is the tag
+				break;
 			}
-			else if ($one[0] == '"')
+			elseif ($one[0] == '"')
 			{
 				$one = stripcslashes(substr($one, 1, -1));
 			}
-			else if ($one[0] == "'")
+			elseif ($one[0] == "'")
 			{
 				$one = str_replace(['\\\\', '\\\''], ['\\', '\''], substr($one, 1, -1));
 			}
+
+			$split[] = $one;
 		}
 
 		if (!$piping)
@@ -601,15 +954,16 @@ class Templatest
 			return $split;
 		}
 
-		$start	= 0;
-		$n		= count($split);
+		$start = 0;
+		$n     = count($split);
+		$args  = [];
 
 		for ($i = 0; $i < $n; ++$i)
 		{
 			if ($split[$i] === '|')
 			{
-				$args[]	= array_slice($split, $start, $i - $start);
-				$start	= $i + 1;
+				$args[] = array_slice($split, $start, $i - $start);
+				$start  = $i + 1;
 			}
 		}
 
@@ -618,14 +972,22 @@ class Templatest
 		return $args;
 	}
 
-	// we live in the world without \r \v \0 -- they are stripped off on arrival from files of from user data
-	public static function sanitize($line)
+	/**
+	 * We live in the world without \r \v \0 -- they are stripped off on arrival
+	 * from files of from user data.
+	 */
+	public static function sanitize(string $line): string
 	{
 		return str_replace(["\r", "\x0b", "\0"], '', $line);
 	}
 
-	private static function aband($str): void
+	/**
+	 * Report a fatal template problem.
+	 *
+	 * @throws RuntimeException
+	 */
+	private static function aband(string $str): void
 	{
-		throw new \RuntimeException('templatest: ' . $str);
+		throw new RuntimeException('templatest: ' . $str);
 	}
 }

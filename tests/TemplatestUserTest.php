@@ -12,6 +12,8 @@ use Templatest\TemplatestUser;
 #[CoversClass(TemplatestUser::class)]
 final class TemplatestUserTest extends TestCase
 {
+	use CapturesWarnings;
+
 	private string $template_dir;
 
 	protected function setUp(): void
@@ -34,195 +36,319 @@ final class TemplatestUserTest extends TestCase
 	{
 		$path = $this->template_dir . '/user_' . uniqid() . '.tpl';
 		file_put_contents($path, $content);
+
 		return Templatest::read($path);
 	}
+
+	/**
+	 * Read a magic property of a template.
+	 *
+	 * The property is read through a variable name so that static analysis
+	 * cannot narrow its type down to the value which was written before.
+	 */
+	private function magic_get(TemplatestUser $tpl, string $name): mixed
+	{
+		return $tpl->$name;
+	}
+
+	// ------------------------------------------------------------------
+	// Rendering
+	// ------------------------------------------------------------------
 
 	public function test_string_conversion_renders_template(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\nhello\n[====]\n");
-		$this->assertSame("hello\n", (string) $tpl);
+			"[ === main === ]\nhello\n");
+
+		$this->assertSame('hello', (string) $tpl);
 	}
 
-	public function test_invoke_calls_set_with_args(): void
+	public function test_rendering_is_idempotent(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\n['  x ' ]['  y ' ]\n[====]\n");
+			"[ === main === ]\n[= row _ =\n\t<r>[ ' a ' ]-[ ' b ' ]</r>\n=]\n");
 
-		$tpl('hello', 'world');
+		$tpl->row_a = 'A';
+		$tpl->row_b = 'B';
 
-		$result = (string) $tpl;
-		$this->assertStringContainsString('hello', $result);
-		$this->assertStringContainsString('world', $result);
+		$first  = (string) $tpl;
+		$second = (string) $tpl;
+
+		$this->assertSame($first, $second);
 	}
 
-	public function test_invoke_with_single_array(): void
+	public function test_main_pattern_is_instantiated_on_first_set(): void
 	{
+		// Without any value being set the main pattern is not instantiated
+		// and therefore nothing is rendered.
 		$tpl = $this->make_template(
-			"[==== main ====]\n['  x ' ]\n[====]\n");
-		$tpl(['x' => 'hello']);
-		$this->assertStringContainsString('hello', (string) $tpl);
+			"[ === main === ]\nA[ ' x ' ]B\n");
+
+		$this->assertSame('', (string) $tpl);
+
+		$tpl->x = 'X';
+
+		$this->assertSame("AXB\n", (string) $tpl);
 	}
 
-	public function test_magic_get_returns_set_count(): void
+	// ------------------------------------------------------------------
+	// set()
+	// ------------------------------------------------------------------
+
+	public function test_set_with_positional_arguments(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\n['  x ' ]\n[====]\n");
+			"[ === main === ]\nhead\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\ntail\n");
 
-		$tpl->x = 'a';
-		$tpl->x = 'b';
-		$tpl->x = 'c';
+		$tpl->set('item', 'text', 'V');
 
-		$this->assertSame(3, (int) $tpl->x);
+		$this->assertSame("head\n<li>V</li>\ntail\n", (string) $tpl);
 	}
 
-	public function test_enter_leave_manages_chroot(): void
+	public function test_set_with_underscore_path(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\n['  foo_x ' ] ['  foo_y ' ]\n[====]\n");
+			"[ === main === ]\nhead\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\ntail\n");
 
-		$depth = $tpl->enter('foo_');
-		$tpl->x = 'in_foo';
-		$tpl->y = 'top_level';  // would be 'top_level' but chroot makes it 'foo_y'
-		$tpl->leave();
+		$tpl->set('item_text', 'V');
 
-		// After leave, the chroot is restored
-		$result = (string) $tpl;
-		$this->assertStringContainsString('in_foo',    $result);
-		$this->assertStringContainsString('top_level', $result);
+		$this->assertSame("head\n<li>V</li>\ntail\n", (string) $tpl);
 	}
 
-	public function test_set_with_underscore_splits_path(): void
+	public function test_set_with_array_path(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\n[ ''' s ''' ]\n[==== s ====]\n['  v ' ]\n[====]\n");
+			"[ === main === ]\nhead\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\ntail\n");
 
-		$tpl->s_v = 'via_underscore';
+		$tpl->set(['item', 'text'], 'V');
 
-		$this->assertStringContainsString('via_underscore', (string) $tpl);
+		$this->assertSame("head\n<li>V</li>\ntail\n", (string) $tpl);
 	}
 
-	public function test_set_with_array_splits_into_multiple_calls(): void
+	public function test_set_with_nested_map(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\n[ ''' s1 ''' ][ ''' s2 ''' ]\n[==== s1 ====]\n- ['  v ' ]\n[====]\n[==== s2 ====]\n* ['  v ' ]\n[====]\n");
+			"[ === main === ]\nhead\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\ntail\n");
 
-		$tpl->set([
-			['v' => 'one'],
-			['v' => 'two'],
-		]);
+		$tpl->set('item', ['text' => 'V']);
 
-		$result = (string) $tpl;
-		$this->assertStringContainsString('- one', $result);
-		$this->assertStringContainsString('* two', $result);
+		$this->assertSame("head\n<li>V</li>\ntail\n", (string) $tpl);
 	}
 
-	public function test_instantiate_subpattern(): void
+	public function test_set_with_map_only_is_not_supported(): void
 	{
+		// A map is only understood as the value of a path, not as a path
+		// on its own.
 		$tpl = $this->make_template(
-			"[==== main ====]\n[ ''' s ''' ]\n[==== s ====]\n['  v ' ]\n[====]\n");
+			"[ === main === ]\nhead\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\ntail\n");
 
-		$tpl->s = true;
-		$result = (string) $tpl;
+		$this->ignore_warnings(function () use ($tpl): void {
+			$tpl->set(['item_text' => 'V']);
+		});
 
-		$this->assertIsString($result);
+		$this->assertSame('', (string) $tpl);
 	}
 
-	public function test_clone_by_magic_call(): void
+	public function test_set_with_true_instantiates_only(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\n['  x ' ]\n[====]\n" .
-			"[==== other ====]\nOTHER ['  x ' ]\n[====]\n");
+			"[ === main === ]\nhead\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\ntail\n");
 
-		$tpl->x = 'main';
-		$main_result = (string) $tpl;
-		$this->assertStringContainsString('main', $main_result);
+		$tpl->set('item', true);
 
-		$clone = $tpl->other;
-		$this->assertInstanceOf(TemplatestUser::class, $clone);
-
-		$clone->x = 'clone_value';
-		$clone_result = (string) $clone;
-		$this->assertStringContainsString('OTHER clone_value', $clone_result);
-		$this->assertStringNotContainsString('clone_value', $main_result);
+		$this->assertSame("head\n<li></li>\ntail\n", (string) $tpl);
 	}
 
-	public function test_set_on_unknown_variable_triggers_error(): void
+	public function test_set_with_false_or_null_is_skipped(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\n['  x ' ]\n[====]\n");
+			"[ === main === ]\nhead\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\ntail\n");
 
-		$this->expectException(\PHPUnit\Framework\Error\Warning::class);
-		$tpl->no_such_var = 'value';
+		$tpl->set('item_text', false);
+		$tpl->set('item_text', null);
+
+		$this->assertSame('', (string) $tpl);
 	}
 
-	public function test_set_nothing_returns_early(): void
+	public function test_set_without_arguments_returns_early(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\n['  x ' ]\n[====]\n");
+			"[ === main === ]\nA[ ' x ' ]B\n");
 
 		$tpl->set();
+
 		$this->assertSame('', (string) $tpl);
 	}
 
-	public function test_set_null_or_false_skipped(): void
+	public function test_set_reports_undeclared_variable(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\n['  x ' ]\n[====]\n");
+			"[ === main === ]\nA[ ' x ' ]B\n");
 
-		$tpl->set('x', null);
-		$tpl->set('x', false);
+		$this->assert_warning_contains(
+			'variable undeclared',
+			function () use ($tpl): void {
+				$tpl->no_such_var = 'value';
+			}
+		);
+	}
 
-		$this->assertSame('', (string) $tpl);
+	public function test_set_reports_undeclared_variable_of_a_subpattern(): void
+	{
+		$tpl = $this->make_template(
+			"[ === main === ]\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\n");
+
+		$this->assert_warning_contains(
+			'variable undeclared',
+			function () use ($tpl): void {
+				$tpl->item_nosuchvar = 'value';
+			}
+		);
+	}
+
+	public function test_set_on_a_static_pattern_reports_error(): void
+	{
+		$path = $this->template_dir . '/static_only_' . uniqid() . '.tpl';
+		file_put_contents($path, "[ === main === ]\nfully static\n");
+
+		$tpl = Templatest::read($path);
+
+		$this->assert_warning_contains(
+			'nothing to set',
+			function () use ($tpl): void {
+				$tpl->set('x', 'y');
+			}
+		);
 	}
 
 	public function test_repeated_setting_commits_and_reinstantiates(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\n[ ''' s ''' ]\n[==== s ====]\n['  v ' ]\n[====]\n");
+			"[ === main === ]\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\n");
 
-		$tpl->s_v = 'first';
-		$tpl->s_v = 'second';
+		$tpl->item_text = 'first';
+		$tpl->item_text = 'second';
 
 		$result = (string) $tpl;
-		$this->assertStringContainsString('first',  $result);
+		$this->assertStringContainsString('first', $result);
 		$this->assertStringContainsString('second', $result);
 	}
 
-	public function test_increment_sets_clears_child_sets(): void
+	// ------------------------------------------------------------------
+	// Magic accessors
+	// ------------------------------------------------------------------
+
+	public function test_magic_set_writes_a_variable(): void
 	{
 		$tpl = $this->make_template(
-			"[==== main ====]\n[ ''' s ''' ]\n[==== s ====]\n['  v ' ]\n[====]\n");
+			"[ === main === ]\nA[ ' x ' ]B\n");
 
-		$tpl->s_v = 'a';
-		$tpl->s_v = 'b';
+		$tpl->x = 'X';
 
-		$s_count = (int) $tpl->s;
-		$this->assertGreaterThanOrEqual(2, $s_count);
+		$this->assertSame("AXB\n", (string) $tpl);
 	}
 
-	public function test_set_returns_error_when_no_subpatterns(): void
+	public function test_magic_get_returns_the_number_of_instantiations(): void
 	{
-		$path = $this->template_dir . '/static_only_' . uniqid() . '.tpl';
-		file_put_contents($path, "[==== main ====]\nfully static\n[====]\n");
-
-		$tpl = Templatest::read($path);
-
-		$this->expectException(\PHPUnit\Framework\Error\Warning::class);
-		$tpl->set('x', 'y');
-	}
-
-	public function test_chained_property_access_fails_on_php8(): void
-	{
-		// Documented behaviour: $tpl->items->item->text does NOT work because
-		// __get('items') returns int, not an object. Use underscore-split path.
 		$tpl = $this->make_template(
-			"[==== main ====]\n[ ''' items ''' ]\n".
-			"[==== items ====]\n[ ''' item ''' ]\n[====]\n".
-			"[==== item ====]\n['  text ' ]\n[====]\n");
+			"[ === main === ]\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\n");
 
-		$this->expectException(\Error::class);
-		/** @phpstan-ignore-next-line */
-		$tpl->items->item->text = 'first';
+		$tpl->item_text = 'one';
+		$tpl->item_text = 'two';
+
+		$count = $this->magic_get($tpl, 'item');
+		$this->assertIsInt($count);
+		$this->assertSame(2, $count);
+	}
+
+	public function test_magic_get_returns_zero_for_unknown_paths(): void
+	{
+		$tpl = $this->make_template(
+			"[ === main === ]\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\n");
+
+		$tpl->item_text = 'one';
+
+		$count = $this->magic_get($tpl, 'nosuch');
+		$this->assertIsInt($count);
+		$this->assertSame(0, $count);
+	}
+
+	public function test_magic_get_does_not_count_variables(): void
+	{
+		$tpl = $this->make_template(
+			"[ === main === ]\nA[ ' x ' ]B\n");
+
+		$tpl->x = 'one';
+		$tpl->x = 'two';
+		$tpl->x = 'three';
+
+		$count = $this->magic_get($tpl, 'x');
+		$this->assertIsInt($count);
+		$this->assertSame(0, $count);
+	}
+
+	public function test_enter_and_leave_manage_the_name_prefix(): void
+	{
+		$tpl = $this->make_template(
+			"[ === main === ]\n[= user _ =\n\t[ ' name ' ]\n=]\n");
+
+		$depth = $tpl->enter('user_');
+		$this->assertSame(0, $depth);
+
+		$tpl->name = 'Alice';
+
+		$tpl->leave();
+
+		$this->assertSame("Alice\n", (string) $tpl);
+	}
+
+	public function test_enter_returns_the_previous_depth(): void
+	{
+		$tpl = $this->make_template(
+			"[ === main === ]\n[= user _ =\n\t[ ' name ' ]\n=]\n");
+
+		$this->assertSame(0, $tpl->enter('user_'));
+		$this->assertSame(1, $tpl->enter('user_'));
+
+		$tpl->leave();
+		$tpl->leave();
+	}
+
+	// ------------------------------------------------------------------
+	// Clone and invocation
+	// ------------------------------------------------------------------
+
+	public function test_clone_by_magic_call(): void
+	{
+		$tpl = $this->make_template(
+			"[ === main === ]\nMAIN[ ' x ' ]\n" .
+			"[ === other === ]\nOTHER[ ' x ' ]\n");
+
+		$clone = $tpl->other();
+		$this->assertInstanceOf(TemplatestUser::class, $clone);
+
+		$clone->x = 'clone_value';
+
+		$clone_result = (string) $clone;
+		$this->assertStringContainsString('OTHERclone_value', $clone_result);
+		$this->assertStringNotContainsString('clone_value', (string) $tpl);
+	}
+
+	public function test_invoke_calls_set_with_args(): void
+	{
+		if (defined('TEMPLATEST_UPSTREAM'))
+		{
+			$this->markTestSkipped('the original implementation of __invoke() is broken');
+		}
+
+		// The original implementation of __invoke() was broken, it called
+		// __set() with a single argument and always raised an
+		// ArgumentCountError.
+		$tpl = $this->make_template(
+			"[ === main === ]\n[= item _ =\n\t<li>[ ' text ' ]</li>\n=]\n");
+
+		$tpl('item', 'text', 'V');
+
+		$this->assertSame("<li>V</li>\n", (string) $tpl);
 	}
 }

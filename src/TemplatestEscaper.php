@@ -4,38 +4,58 @@ declare(strict_types=1);
 
 namespace Templatest;
 
-// with gratitudes took from bsd licensed Zend Framework (http://framework.zend.com/)
-
-use Templatest\Exception\InvalidArgumentException;
 use Templatest\Exception\RuntimeException;
 
+/**
+ * Context aware escaping of values.
+ */
 class TemplatestEscaper
 {
+	/**
+	 * Lowest common denominator as of HTML5's XML serialisation.
+	 */
+	private const HTML_NAMED_ENTITY_MAP = [
+		34 => 'quot',		// quotation mark
+		38 => 'amp',		// ampersand
+		60 => 'lt',			// less-than sign
+		62 => 'gt',			// greater-than sign
+	];
+
 	private string $encoding = 'utf-8';
+
 	private string $sc_encoding = 'utf-8';
 
+	/**
+	 * Return the encoding which is currently in use.
+	 */
 	public function get_encoding(): string
 	{
 		return $this->encoding;
 	}
 
-	public function escape_html($string): string
+	/**
+	 * Escape a value for HTML output.
+	 */
+	public function escape_html(mixed $string): string
 	{
-		return htmlspecialchars((string) $string, ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, $this->sc_encoding);
+		return htmlspecialchars(Helper::to_text($string), ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, $this->sc_encoding);
 	}
 
-	public function escape_html_attr($string)
+	/**
+	 * Escape a value for use inside an HTML attribute.
+	 */
+	public function escape_html_attr(mixed $string): string
 	{
-		$string = $this->to_utf8($string);
+		$string = $this->to_utf8(Helper::to_text($string));
 
-		if ($string === '' || ctype_digit((string) $string))
+		if ($string === '' || ctype_digit($string))
 		{
 			return $string;
 		}
 
-		$result = preg_replace_callback('/[^a-z\d,\.\-_]/iSu',
-			function ($matches)
-			{
+		$result = preg_replace_callback(
+			'/[^a-z\d,\.\-_]/iSu',
+			function (array $matches): string {
 				$chr = $matches[0];
 				$ord = ord($chr[0]);
 
@@ -45,8 +65,7 @@ class TemplatestEscaper
 				 */
 				if (($ord <= 0x1f && $chr != "\t" && $chr != "\n" && $chr != "\r")
 					|| ($ord >= 0x7f && $ord <= 0x9f)
-				)
-				{
+				) {
 					return '&#xFFFD;';
 				}
 
@@ -60,20 +79,11 @@ class TemplatestEscaper
 				}
 
 				$hex = bin2hex($chr);
-				$ord = hexdec($hex);
+				$ord = (int) hexdec($hex);
 
-				// lowest common denominator as of HTML5's XML Serialisation
-				static $html_named_entity_map =
-				[
-					34 => 'quot',			// quotation mark
-					38 => 'amp',			// ampersand
-					60 => 'lt',				// less-than sign
-					62 => 'gt',				// greater-than sign
-				];
-
-				if (isset($html_named_entity_map[$ord]))
+				if (isset(self::HTML_NAMED_ENTITY_MAP[$ord]))
 				{
-					return '&' . $html_named_entity_map[$ord] . ';';
+					return '&' . self::HTML_NAMED_ENTITY_MAP[$ord] . ';';
 				}
 
 				/**
@@ -86,23 +96,30 @@ class TemplatestEscaper
 				}
 
 				return sprintf('&#x%02X;', $ord);
-			}, (string) $string);
+			},
+			$string
+		);
 
-		return $this->from_utf8($result);
+		return $this->from_utf8((string) $result);
 	}
 
-	public function escape_js($string)
+	/**
+	 * Escape a value for use inside a JavaScript string.
+	 */
+	public function escape_js(mixed $string): string
 	{
-		$string = $this->to_utf8($string);
+		$string = $this->to_utf8(Helper::to_text($string));
+
 		if ($string === '' || ctype_digit($string))
 		{
 			return $string;
 		}
 
-		$result = preg_replace_callback('/[^a-z\d,\._]/iSu',
-			function ($matches)
-			{
+		$result = preg_replace_callback(
+			'/[^a-z\d,\._]/iSu',
+			function (array $matches): string {
 				$chr = $matches[0];
+
 				if (strlen($chr) == 1)
 				{
 					return sprintf('\\x%02X', ord($chr));
@@ -110,37 +127,48 @@ class TemplatestEscaper
 
 				$chr = $this->convert_encoding($chr, 'UTF-16BE', 'UTF-8');
 				$hex = strtoupper(bin2hex($chr));
+
 				if (strlen($hex) <= 4)
 				{
 					return sprintf('\\u%04s', $hex);
 				}
 
-				$high_surrogate	= substr($hex, 0, 4);
-				$low_surrogate	= substr($hex, 4, 4);
+				$high_surrogate = substr($hex, 0, 4);
+				$low_surrogate  = substr($hex, 4, 4);
 
 				return sprintf('\\u%04s\\u%04s', $high_surrogate, $low_surrogate);
-			}, $string);
+			},
+			$string
+		);
 
-		return $this->from_utf8($result);
+		return $this->from_utf8((string) $result);
 	}
 
-	public function escape_url($string): string
+	/**
+	 * Escape a value for use inside an URL.
+	 */
+	public function escape_url(mixed $string): string
 	{
-		return rawurlencode($string);
+		return rawurlencode(Helper::to_text($string));
 	}
 
-	public function escape_css($string)
+	/**
+	 * Escape a value for use inside a CSS declaration.
+	 */
+	public function escape_css(mixed $string): string
 	{
-		$string = $this->to_utf8($string);
+		$string = $this->to_utf8(Helper::to_text($string));
+
 		if ($string === '' || ctype_digit($string))
 		{
 			return $string;
 		}
 
-		$result = preg_replace_callback('/[^a-z\d]/iSu',
-			function ($matches)
-			{
+		$result = preg_replace_callback(
+			'/[^a-z\d]/iSu',
+			function (array $matches): string {
 				$chr = $matches[0];
+
 				if (strlen($chr) == 1)
 				{
 					$ord = ord($chr);
@@ -148,16 +176,21 @@ class TemplatestEscaper
 				else
 				{
 					$chr = $this->convert_encoding($chr, 'UTF-32BE', 'UTF-8');
-					$ord = hexdec(bin2hex($chr));
+					$ord = (int) hexdec(bin2hex($chr));
 				}
 
 				return sprintf('\\%X ', $ord);
-			}, $string);
+			},
+			$string
+		);
 
-		return $this->from_utf8($result);
+		return $this->from_utf8((string) $result);
 	}
 
-	protected function to_utf8($string)
+	/**
+	 * Convert a string to UTF-8.
+	 */
+	protected function to_utf8(string $string): string
 	{
 		if ($this->get_encoding() === 'utf-8')
 		{
@@ -167,7 +200,10 @@ class TemplatestEscaper
 		return $this->convert_encoding($string, 'UTF-8', $this->get_encoding());
 	}
 
-	protected function from_utf8($string)
+	/**
+	 * Convert a string from UTF-8.
+	 */
+	protected function from_utf8(string $string): string
 	{
 		if ($this->get_encoding() === 'utf-8')
 		{
@@ -177,18 +213,26 @@ class TemplatestEscaper
 		return $this->convert_encoding($string, $this->get_encoding(), 'UTF-8');
 	}
 
-	protected function is_utf8($string): bool
+	/**
+	 * Check whether a string contains valid UTF-8.
+	 */
+	protected function is_utf8(string $string): bool
 	{
-		return ($string === '' || preg_match('/^./su', (string) $string));
+		return $string === '' || (bool) preg_match('/^./su', $string);
 	}
 
-	protected function convert_encoding($string, $to, $from)
+	/**
+	 * Convert a string between two encodings.
+	 *
+	 * @throws RuntimeException when neither iconv nor mbstring is available
+	 */
+	protected function convert_encoding(string $string, string $to, string $from): string
 	{
 		if (function_exists('iconv'))
 		{
 			$result = iconv($from, $to, $string);
 		}
-		else if (function_exists('mb_convert_encoding'))
+		elseif (function_exists('mb_convert_encoding'))
 		{
 			$result = mb_convert_encoding($string, $to, $from);
 		}
