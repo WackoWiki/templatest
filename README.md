@@ -394,7 +394,7 @@ compiled again and the cache file is rewritten with the current format.
 
 This release modernizes the library (PHP 8.4, PHPUnit 12, PHPStan level max, a
 human-oriented code style) **without changing the semantics of the template syntax, the
-public API or the logic**. The behaviour was verified against the original engine by
+public API or the logic**. The behavior was verified against the original engine by
 compiling and rendering all templates of the WackoWiki distribution with both engines
 and comparing the results.
 
@@ -423,7 +423,7 @@ composer cs      # check the code style
 composer fix     # fix the code style
 ```
 
-The test suite is written against the behaviour of the original engine. It can be run
+The test suite is written against the behavior of the original engine. It can be run
 against the original sources to prove that both engines behave the same:
 
 ```bash
@@ -450,9 +450,16 @@ TEMPLATEST_ENGINE_SRC=/path/to/src vendor/bin/phpunit --bootstrap tests/bootstra
 
 ## Documentation
 
-* [`docs/TEMPLATEST_DOCUMENTAION.md`](docs/TEMPLATEST_DOCUMENTAION.md) — the technical
-  documentation of the engine: architecture, syntax, filters, API and examples
+* [`docs/TEMPLATEST_DOCUMENTATION.md`](docs/TEMPLATEST_DOCUMENTATION.md) — the technical
+  documentation of the engine: architecture, syntax, filters, API and examples. This
+  README is the quick reference, the document is the detailed reference — the two
+  should not be mixed up.
 * [`docs/CHANGELOG.md`](docs/CHANGELOG.md) — the notable changes of the releases
+
+The documentation is guarded by a test: `tests/DocumentationTest.php` parses it,
+checks that every PHP code block is valid, that every method which is called in it
+exists, that every public method of the engine is documented and that the names of
+the patterns and of the variables are valid.
 
 ## License
 

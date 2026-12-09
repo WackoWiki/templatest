@@ -8,14 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The **template syntax**, the **public API** and the **logic** of the engine are a
 contract. They are not changed by this release. Everything listed below is either a
 toolchain change, a crash fix on modern PHP versions or a typing/style change which
-keeps the observable behaviour intact.
+keeps the observable behavior intact.
 
 ## [1.0] - 2026-12-08
 
 ### Added
 
 - PHPStan with level `max` is part of `composer test`, configured in `phpstan.neon`
-  (`src` and `tests` are analysed, the magic methods and properties of the public API
+  (`src` and `tests` are analyzed, the magic methods and properties of the public API
   are exempted).
 - php-cs-fixer with a project specific code style (`.php-cs-fixer.php`) plus the
   scripts `composer cs` (check) and `composer fix` (apply).
@@ -26,15 +26,19 @@ keeps the observable behaviour intact.
 - `Helper::to_text()`, `Helper::to_int()` and `Helper::to_float()` convert a value
   into a scalar without emitting notices.
 - `tests/bootstrap-upstream.php` runs the test suite against the original engine, to
-  prove that the suite encodes the original behaviour and not the behaviour of the
+  prove that the suite encodes the original behavior and not the behavior of the
   rewrite. The original engine is extracted from the git history of the repository,
   a checkout of the upstream repository can be used as well.
 - `tests/bootstrap-engine.php` runs the test suite against any checkout of the engine,
   e.g. to compare two versions with each other.
-- `docs/TEMPLATEST_DOCUMENTAION.md`, the technical documentation of the engine. It is
+- `docs/TEMPLATEST_DOCUMENTATION.md`, the technical documentation of the engine. It is
   based on the document of the WackoWiki distribution, every statement of it was
   verified against the sources of this repository and the examples of it were made
-  executable.
+  executable — the output of every example is compared with the documented one.
+- `tests/DocumentationTest.php` guards the documentation: it parses every PHP code
+  block of the document, checks that every method which is called in it exists, that
+  every public method of the engine is documented and that the names of the patterns
+  and of the variables are valid.
 - `tests/CapturesWarnings.php`, a helper trait to assert on the warnings which the
   code under test triggers.
 - `docs/CHANGELOG.md`.
