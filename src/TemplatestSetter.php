@@ -62,21 +62,26 @@ class TemplatestSetter extends TemplatestFilters
 			return;
 		}
 
-		$place  = $sub['place'];
-		$chunks = $tpl['chunks'] ?? [];
+		$place = $sub['place'];
 
 		if (isset($prefix0) && isset($tpl['sets'][$place]))
 		{
 			// precomputed prefix is known for patterns only. so append, for auto-commit
-			$chunks[$place] = ($chunks[$place] ?? '') . $processed;
+			// the chunk is appended in place, so that the string is not copied over and over
+			if (isset($tpl['chunks'][$place]))
+			{
+				$tpl['chunks'][$place] .= $processed;
+			}
+			else
+			{
+				$tpl['chunks'][$place] = $processed;
+			}
 		}
-		else if ($static !== 2 || ($chunks[$place] ?? '') === '')
+		else if ($static !== 2 || !isset($tpl['chunks'][$place]) || $tpl['chunks'][$place] === '')
 		{
 			// vars & pulls
-			$chunks[$place] = $processed;
+			$tpl['chunks'][$place] = $processed;
 		}
-
-		$tpl['chunks'] = $chunks;
 
 		if (!$static)
 		{
@@ -117,7 +122,7 @@ class TemplatestSetter extends TemplatestFilters
 	 *
 	 * @return string|null processed value or null when the value is skipped
 	 */
-	private function process(array $tpl, array $sub, mixed $text, ?int $prefix0 = null): ?string
+	private function process(array &$tpl, array $sub, mixed $text, ?int $prefix0 = null): ?string
 	{
 		$place = $sub['place'];
 		$line  = $sub['line'];

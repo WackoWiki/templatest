@@ -57,6 +57,14 @@ keeps the observable behaviour intact.
 - `TemplatestUser::__invoke()` forwards its arguments to `set()`.
 - `TemplatestSetter::assign()` and `TemplatestSetter::patch()` are typed, a dotted
   filter name is resolved with the `index` filter and the full path.
+- `TemplatestSetter::assign()` writes the text of a block into the pattern in place.
+  The text of a repeated block is not copied any more for every row which is inserted
+  into it.
+- `TemplatestSetter::process()` receives the pattern by reference. It is a private
+  method, the signature of the public API is not affected.
+- `TemplatestUser::set()` does not copy the slot of the main pattern into a local
+  variable any more. The copy kept the pattern shared and forced a copy of it on
+  every write.
 - `Templatest\Exception\RuntimeException` is thrown instead of the global
   `\RuntimeException`. It extends `\RuntimeException`, so existing catch blocks keep
   working.
@@ -78,6 +86,9 @@ keeps the observable behaviour intact.
   silently, the template is compiled again and the cache file is rewritten.
 - `TemplatestFilters` does not create dynamic properties any more when it is used on
   its own, which was deprecated since PHP 8.2.
+- A template with many rows in a repeated block is not rendered quadratically any more.
+  The text of the block was copied with every inserted row, the number of copied
+  bytes grew with the number of rows.
 
 ## [0.9] - 2026-08-25
 

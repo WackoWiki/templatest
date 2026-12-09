@@ -279,9 +279,9 @@ class TemplatestUser extends TemplatestSetter
 			return; // skip if value is empty
 		}
 
-		$slot = $this->root['sub'][''][0] ?? null;
-
-		if ($slot === null)
+		// the slot must not be copied into a local variable, the copy would keep the
+		// pattern shared and force a copy of it on every write
+		if (!isset($this->root['sub'][''][0]))
 		{
 			$this->report_error('nothing to set in pattern ', $this->main);
 
