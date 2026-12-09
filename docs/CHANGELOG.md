@@ -29,6 +29,12 @@ keeps the observable behaviour intact.
   prove that the suite encodes the original behaviour and not the behaviour of the
   rewrite. The original engine is extracted from the git history of the repository,
   a checkout of the upstream repository can be used as well.
+- `tests/bootstrap-engine.php` runs the test suite against any checkout of the engine,
+  e.g. to compare two versions with each other.
+- `docs/TEMPLATEST_DOCUMENTAION.md`, the technical documentation of the engine. It is
+  based on the document of the WackoWiki distribution, every statement of it was
+  verified against the sources of this repository and the examples of it were made
+  executable.
 - `tests/CapturesWarnings.php`, a helper trait to assert on the warnings which the
   code under test triggers.
 - `docs/CHANGELOG.md`.

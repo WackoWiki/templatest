@@ -235,7 +235,7 @@ Setup directives are only allowed *outside* of a pattern, at the top of a file:
 | Directive | Meaning |
 |---|---|
 | `.escape mode` | set the default escaping mode of all patterns |
-| `.escape mode pattern` | set the default escaping mode of a single pattern |
+| `.escape mode pattern` | override the escaping mode of a single pattern, needs a preceding `.escape mode` |
 | `.patch pattern variable value` | assign a fixed value to a variable of a pattern |
 | `.include file` | insert the patterns of another file, relative to the current file |
 
@@ -447,6 +447,12 @@ to compare two versions with each other:
 ```bash
 TEMPLATEST_ENGINE_SRC=/path/to/src vendor/bin/phpunit --bootstrap tests/bootstrap-engine.php
 ```
+
+## Documentation
+
+* [`docs/TEMPLATEST_DOCUMENTAION.md`](docs/TEMPLATEST_DOCUMENTAION.md) — the technical
+  documentation of the engine: architecture, syntax, filters, API and examples
+* [`docs/CHANGELOG.md`](docs/CHANGELOG.md) — the notable changes of the releases
 
 ## License
 
